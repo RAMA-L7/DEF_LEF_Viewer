@@ -24,5 +24,8 @@ def-lef-viewer = "def_lef_viewer.cli:main"
 [tool.setuptools.packages.find]
 include = ["def_lef_viewer*"]
 
+[tool.setuptools.package-data]
+"def_lef_viewer.web" = ["static/*"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

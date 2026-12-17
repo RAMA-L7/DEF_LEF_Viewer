@@ -48,7 +48,20 @@ pip install -e ".[dev]"
 
 ## Usage
 
-### Interactive GUI
+### Web App (Browser-Based Interactive Viewer)
+
+Start the built-in local web server and open `http://127.0.0.1:8765`:
+
+```bash
+python viewer.py --web
+# or custom host/port:
+def-lef-viewer --web --host 127.0.0.1 --port 8765
+```
+
+- Upload `.def`/`.def.gz` and one or more `.lef`/`.lef.gz` files directly in the browser, or load the built-in Square and L-Shape sample floorplans in one click.
+- Supports scroll-zoom, drag-pan, glob/substring search, layer & metal-layer toggles, click inspector, snapped ruler, QA jump-to-issue, and PNG export.
+
+### Interactive Desktop GUI (Tkinter)
 
 ```bash
 python viewer.py

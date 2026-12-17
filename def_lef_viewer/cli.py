@@ -64,6 +64,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Render signal net flightlines in headless export.",
     )
     parser.add_argument(
+        "--web",
+        action="store_true",
+        help="Launch the interactive browser-based web viewer server.",
+    )
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Host interface for --web server (default: 127.0.0.1).",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8765,
+        help="Port for --web server (default: 8765).",
+    )
+    parser.add_argument(
         "--no-labels",
         action="store_true",
         help="Hide text labels in headless export.",
@@ -74,6 +90,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.web:
+        from def_lef_viewer.web.server import serve_web
+
+        serve_web(host=args.host, port=args.port)
+        return 0
 
     headless = bool(args.export_path or args.summary_path or args.check)
     if not headless:

@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DEF/LEF Macro &amp; Floorplan Viewer</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <strong>DEF/LEF Floorplan Viewer</strong>
+    </div>
+
+    <form id="uploadForm" class="upload-group">
+      <label class="file-btn">
+        DEF: <input type="file" id="defInput" name="def_file" accept=".def,.txt,.gz" />
+      </label>
+      <label class="file-btn">
+        LEF(s): <input type="file" id="lefInput" name="lef_files" accept=".lef,.txt,.gz" multiple />
+      </label>
+      <button type="submit" id="analyzeBtn" class="btn primary">Load &amp; Analyze</button>
+    </form>
+
+    <div class="sample-group">
+      <select id="sampleSelect" aria-label="Sample floorplan">
+        <option value="">Loading samples...</option>
+      </select>
+      <button type="button" id="loadSampleBtn" class="btn">Load Sample</button>
+    </div>
+
+    <div class="tool-group">
+      <button type="button" id="rulerBtn" class="btn">Ruler: OFF</button>
+      <label class="snap-toggle"><input type="checkbox" id="snapCheck" checked /> Snap</label>
+      <button type="button" id="fitDieBtn" class="btn">Fit Die</button>
+      <button type="button" id="resetBtn" class="btn">Reset (R)</button>
+      <button type="button" id="exportPngBtn" class="btn">Export PNG</button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="canvas-pane">
+      <canvas id="floorplanCanvas"></canvas>
+      <div class="legend-card" id="legendCard">
+        <div><span class="swatch placed"></span>PLACED</div>
+        <div><span class="swatch fixed"></span>FIXED</div>
+        <div><span class="swatch unplaced"></span>UNPLACED</div>
+        <div><span class="swatch halo"></span>HALO</div>
+        <div><span class="swatch pin-in"></span>PIN INPUT</div>
+        <div><span class="swatch pin-out"></span>PIN OUTPUT</div>
+        <div><span class="swatch pin-io"></span>PIN INOUT</div>
+        <div><span class="swatch qa"></span>QA ISSUE</div>
+      </div>
+      <div id="errorBanner" class="error-banner hidden"></div>
+    </section>
+
+    <aside class="sidebar">
+      <div class="search-box">
+        <div class="search-row">
+          <input type="text" id="searchInput" placeholder="Search glob (*FIFO*, lan_en[*]) or substring..." />
+          <button type="button" id="searchBtn" class="btn">Find</button>
+          <button type="button" id="clearSearchBtn" class="btn">Clear</button>
+        </div>
+        <select id="searchResults" size="4"></select>
+      </div>
+
+      <div class="tabs">
+        <button type="button" class="tab-btn active" data-tab="qaTab">QA &amp; Metrics</button>
+        <button type="button" class="tab-btn" data-tab="layersTab">Layers</button>
+        <button type="button" class="tab-btn" data-tab="inspectorTab">Inspector</button>
+      </div>
+
+      <div id="qaTab" class="tab-panel active">
+        <div id="metricsGrid" class="metrics-grid"></div>
+        <h4 class="section-title">Automated Floorplan Checks (click to zoom)</h4>
+        <ul id="issuesList" class="issues-list"></ul>
+      </div>
+
+      <div id="layersTab" class="tab-panel">
+        <div id="semanticLayers" class="layer-list"></div>
+        <h4 class="section-title">Metal / Routing Layers</h4>
+        <div id="metalLayers" class="layer-list"></div>
+      </div>
+
+      <div id="inspectorTab" class="tab-panel">
+        <button type="button" id="zoomSelBtn" class="btn full-width">Zoom to Selection</button>
+        <pre id="inspectorPre" class="inspector-pre">Click any macro or I/O pin on the layout to inspect coordinates in DBU and um.
+
+Enable Ruler (with optional Snap) to measure channel distances.</pre>
+      </div>
+    </aside>
+  </main>
+
+  <footer class="statusbar" id="statusBar">
+    Ready — Scroll to zoom, drag to pan, click to inspect, 'R' to reset.
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>
