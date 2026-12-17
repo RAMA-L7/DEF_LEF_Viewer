@@ -1,0 +1,349 @@
+"""Physical design QA checks and floorplan utilization metrics."""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import asdict, dataclass, field
+from typing import Any, Optional
+
+from def_lef_viewer.model import (
+    Component,
+    DefData,
+    MacroDef,
+    Rect,
+    component_bbox,
+    is_stdcell,
+    nearest_die_edge,
+    point_in_polygon,
+    polygon_area,
+    rect_in_polygon,
+)
+
+
+@dataclass(frozen=True)
+class Issue:
+    """Single automated floorplan QA finding."""
+
+    code: str  # OVERLAP | HALO_VIOLATION | BLOCKAGE_VIOLATION | OUT_OF_DIE | PIN_OUT_OF_DIE | UNPLACED_COMP | UNPLACED_PIN | MISSING_LEF
+    severity: str  # ERROR | WARNING | INFO
+    message: str
+    entities: tuple[str, ...] = ()
+    rect: Optional[Rect] = None
+
+
+@dataclass
+class FloorplanMetrics:
+    """Summary floorplan statistics in physical units and counts."""
+
+    design: Optional[str]
+    units_dbu_per_um: int
+    die_area_um2: float
+    die_area_mm2: float
+    total_components: int
+    macro_count: int
+    stdcell_count: int
+    placed_count: int
+    fixed_count: int
+    unplaced_count: int
+    cover_count: int
+    macro_area_um2: float
+    macro_utilization_pct: float
+    stdcell_area_um2: float
+    stdcell_utilization_pct: float
+    total_pins: int
+    placed_pins: int
+    unplaced_pins: int
+    pins_by_direction: dict[str, int] = field(default_factory=dict)
+    pins_by_side: dict[str, int] = field(default_factory=dict)
+    pins_by_layer: dict[str, int] = field(default_factory=dict)
+    row_count: int = 0
+    blockage_count: int = 0
+    region_count: int = 0
+    net_count: int = 0
+    specialnet_count: int = 0
+
+
+@dataclass
+class FloorplanReport:
+    """Combined QA issues and summary metrics."""
+
+    metrics: FloorplanMetrics
+    issues: list[Issue] = field(default_factory=list)
+
+    @property
+    def error_count(self) -> int:
+        return sum(1 for iss in self.issues if iss.severity == "ERROR")
+
+    @property
+    def warning_count(self) -> int:
+        return sum(1 for iss in self.issues if iss.severity == "WARNING")
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize report to a JSON-friendly dictionary."""
+        return {
+            "metrics": asdict(self.metrics),
+            "summary": {
+                "total_issues": len(self.issues),
+                "errors": self.error_count,
+                "warnings": self.warning_count,
+            },
+            "issues": [
+                {
+                    "code": iss.code,
+                    "severity": iss.severity,
+                    "message": iss.message,
+                    "entities": list(iss.entities),
+                    "rect_dbu": (
+                        [iss.rect.x0, iss.rect.y0, iss.rect.x1, iss.rect.y1]
+                        if iss.rect
+                        else None
+                    ),
+                }
+                for iss in self.issues
+            ],
+        }
+
+
+def compute_metrics(def_data: DefData, macros: dict[str, MacroDef]) -> FloorplanMetrics:
+    """Compute area, macro/stdcell utilization, and pin/component breakdowns."""
+    units = max(def_data.units, 1)
+    die_area_dbu2 = polygon_area(def_data.die_polygon)
+    die_area_um2 = die_area_dbu2 / (units * units)
+    die_area_mm2 = die_area_um2 / 1_000_000.0
+
+    status_counts = Counter(c.status for c in def_data.components)
+    macro_area_dbu2 = 0.0
+    stdcell_area_dbu2 = 0.0
+    macro_count = 0
+    stdcell_count = 0
+
+    for comp in def_data.components:
+        std = is_stdcell(comp, macros)
+        if std:
+            stdcell_count += 1
+        else:
+            macro_count += 1
+        bbox = component_bbox(comp, macros, units)
+        if bbox is not None:
+            if std:
+                stdcell_area_dbu2 += bbox.area
+            else:
+                macro_area_dbu2 += bbox.area
+
+    macro_area_um2 = macro_area_dbu2 / (units * units)
+    stdcell_area_um2 = stdcell_area_dbu2 / (units * units)
+    macro_util_pct = (macro_area_um2 / die_area_um2 * 100.0) if die_area_um2 > 0.0 else 0.0
+    stdcell_util_pct = (stdcell_area_um2 / die_area_um2 * 100.0) if die_area_um2 > 0.0 else 0.0
+
+    dir_counts: Counter[str] = Counter()
+    side_counts: Counter[str] = Counter()
+    layer_counts: Counter[str] = Counter()
+    placed_pins = 0
+    unplaced_pins = 0
+
+    for pin in def_data.pins:
+        dir_counts[(pin.direction or "UNKNOWN").upper()] += 1
+        for lr in pin.layer_rects:
+            layer_counts[lr.layer] += 1
+        for lp in pin.layer_polygons:
+            layer_counts[lp.layer] += 1
+        if pin.x is not None and pin.y is not None and pin.status != "UNPLACED":
+            placed_pins += 1
+            if def_data.die_polygon:
+                side, _ = nearest_die_edge((pin.x, pin.y), def_data.die_polygon)
+                side_counts[side] += 1
+        else:
+            unplaced_pins += 1
+
+    return FloorplanMetrics(
+        design=def_data.design,
+        units_dbu_per_um=units,
+        die_area_um2=round(die_area_um2, 4),
+        die_area_mm2=round(die_area_mm2, 6),
+        total_components=len(def_data.components),
+        macro_count=macro_count,
+        stdcell_count=stdcell_count,
+        placed_count=status_counts.get("PLACED", 0),
+        fixed_count=status_counts.get("FIXED", 0),
+        unplaced_count=status_counts.get("UNPLACED", 0),
+        cover_count=status_counts.get("COVER", 0),
+        macro_area_um2=round(macro_area_um2, 4),
+        macro_utilization_pct=round(macro_util_pct, 2),
+        stdcell_area_um2=round(stdcell_area_um2, 4),
+        stdcell_utilization_pct=round(stdcell_util_pct, 2),
+        total_pins=len(def_data.pins),
+        placed_pins=placed_pins,
+        unplaced_pins=unplaced_pins,
+        pins_by_direction=dict(sorted(dir_counts.items())),
+        pins_by_side=dict(sorted(side_counts.items())),
+        pins_by_layer=dict(sorted(layer_counts.items())),
+        row_count=len(def_data.rows),
+        blockage_count=len(def_data.blockages),
+        region_count=len(def_data.regions),
+        net_count=len(def_data.nets),
+        specialnet_count=len(def_data.specialnets),
+    )
+
+
+def run_checks(def_data: DefData, macros: dict[str, MacroDef]) -> list[Issue]:
+    """Run automated floorplan QA checks in O(N log N) using sweep-line pruning."""
+    issues: list[Issue] = []
+    units = max(def_data.units, 1)
+
+    # 1. Missing LEF definitions (grouped by cell name)
+    missing_by_cell: dict[str, list[str]] = {}
+    for comp in def_data.components:
+        if comp.cell not in macros:
+            missing_by_cell.setdefault(comp.cell, []).append(comp.inst)
+    for cell, insts in sorted(missing_by_cell.items()):
+        issues.append(
+            Issue(
+                code="MISSING_LEF",
+                severity="WARNING",
+                message=f"LEF definition missing for macro '{cell}' ({len(insts)} instance(s)); using 10x10 um fallback.",
+                entities=tuple(insts[:10]),
+            )
+        )
+
+    # 2. Unplaced components + build placed list for geometric checks
+    placed_boxes: list[tuple[Component, Rect, Optional[Rect]]] = []
+    for comp in def_data.components:
+        bbox = component_bbox(comp, macros, units)
+        if bbox is None:
+            issues.append(
+                Issue(
+                    code="UNPLACED_COMP",
+                    severity="WARNING",
+                    message=f"Component '{comp.inst}' ({comp.cell}) is UNPLACED.",
+                    entities=(comp.inst,),
+                )
+            )
+            continue
+        halo_rect = bbox.expanded(*comp.halo) if comp.halo else None
+        placed_boxes.append((comp, bbox, halo_rect))
+
+        # 3. Component outside rectilinear DIEAREA
+        if def_data.die_polygon and not rect_in_polygon(bbox, def_data.die_polygon, tol=1.0):
+            issues.append(
+                Issue(
+                    code="OUT_OF_DIE",
+                    severity="ERROR",
+                    message=f"Component '{comp.inst}' ({comp.cell}) extends outside DIEAREA.",
+                    entities=(comp.inst,),
+                    rect=bbox,
+                )
+            )
+
+    # 4. Sweep-line component-to-component overlaps (O(N log N + K))
+    sorted_boxes = sorted(placed_boxes, key=lambda item: item[1].x0)
+    for idx, (ca, ba, _) in enumerate(sorted_boxes):
+        for j in range(idx + 1, len(sorted_boxes)):
+            cb, bb, _ = sorted_boxes[j]
+            if bb.x0 >= ba.x1:
+                break
+            ov = ba.overlap_rect(bb)
+            if ov is not None:
+                issues.append(
+                    Issue(
+                        code="OVERLAP",
+                        severity="ERROR",
+                        message=(
+                            f"Overlap between '{ca.inst}' and '{cb.inst}' "
+                            f"({ov.width / units:.3f} x {ov.height / units:.3f} um)."
+                        ),
+                        entities=(ca.inst, cb.inst),
+                        rect=ov,
+                    )
+                )
+
+    # 5. Sweep-line halo violations
+    if any(item[2] is not None for item in placed_boxes):
+        for comp_h, body_h, halo_h in placed_boxes:
+            if halo_h is None:
+                continue
+            for comp_o, body_o, _ in sorted_boxes:
+                if comp_o.inst == comp_h.inst:
+                    continue
+                if body_o.x0 >= halo_h.x1:
+                    break
+                if body_o.x1 <= halo_h.x0:
+                    continue
+                ov = halo_h.overlap_rect(body_o)
+                if ov is not None and body_h.overlap_rect(body_o) is None:
+                    issues.append(
+                        Issue(
+                            code="HALO_VIOLATION",
+                            severity="WARNING" if comp_h.halo_soft else "ERROR",
+                            message=(
+                                f"'{comp_o.inst}' intrudes into HALO of '{comp_h.inst}' "
+                                f"({ov.width / units:.3f} x {ov.height / units:.3f} um)."
+                            ),
+                            entities=(comp_h.inst, comp_o.inst),
+                            rect=ov,
+                        )
+                    )
+
+    # 6. Sweep-line placement blockage violations
+    place_blockages = [
+        (blk, rect)
+        for blk in def_data.blockages
+        if blk.kind == "PLACEMENT" and blk.partial is None
+        for rect in blk.rects
+    ]
+    if place_blockages and sorted_boxes:
+        place_blockages.sort(key=lambda item: item[1].x0)
+        for comp, body, _ in sorted_boxes:
+            for blk, b_rect in place_blockages:
+                if b_rect.x0 >= body.x1:
+                    break
+                if b_rect.x1 <= body.x0:
+                    continue
+                if blk.component and blk.component == comp.inst:
+                    continue
+                ov = body.overlap_rect(b_rect)
+                if ov is not None:
+                    issues.append(
+                        Issue(
+                            code="BLOCKAGE_VIOLATION",
+                            severity="WARNING" if blk.soft else "ERROR",
+                            message=(
+                                f"Component '{comp.inst}' violates placement blockage "
+                                f"({ov.width / units:.3f} x {ov.height / units:.3f} um)."
+                            ),
+                            entities=(comp.inst,),
+                            rect=ov,
+                        )
+                    )
+
+    # 7. Pin checks: unplaced & out-of-die
+    for pin in def_data.pins:
+        if pin.x is None or pin.y is None or pin.status == "UNPLACED":
+            issues.append(
+                Issue(
+                    code="UNPLACED_PIN",
+                    severity="WARNING",
+                    message=f"Pin '{pin.name}' is UNPLACED.",
+                    entities=(pin.name,),
+                )
+            )
+            continue
+        if def_data.die_polygon and not point_in_polygon(pin.x, pin.y, def_data.die_polygon, tol=1.0):
+            issues.append(
+                Issue(
+                    code="PIN_OUT_OF_DIE",
+                    severity="ERROR",
+                    message=f"Pin '{pin.name}' at ({pin.x}, {pin.y}) lies outside DIEAREA.",
+                    entities=(pin.name,),
+                    rect=Rect(pin.x, pin.y, pin.x, pin.y),
+                )
+            )
+
+    return issues
+
+
+def analyze_floorplan(def_data: DefData, macros: dict[str, MacroDef]) -> FloorplanReport:
+    """Compute metrics and run all automated QA checks."""
+    return FloorplanReport(
+        metrics=compute_metrics(def_data, macros),
+        issues=run_checks(def_data, macros),
+    )

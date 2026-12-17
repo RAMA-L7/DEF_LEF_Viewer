@@ -1,118 +1,79 @@
+# DEF/LEF Macro & Floorplan Viewer
 
-# DEF/LEF Macro Viewer
-
-A Python application to **visualize DEF and LEF macro placements and I/O pins** for ASIC/SoC designs. The tool uses **Tkinter** for GUI and **Matplotlib** for plotting, providing an interactive way to inspect the chip layout during backend design stages.
-
----
-
-## Overview
-
-During **VLSI backend design**, understanding the placement of macros and I/O pins is critical for timing closure, routing, and physical verification. This tool allows engineers to:
-
-- Load DEF (Design Exchange Format) and LEF (Library Exchange Format) files.  
-- Visualize **placed, fixed, and unplaced macros**.  
-- Inspect **I/O pin locations and directions**.  
-- Export the visual layout as a PNG image for documentation or analysis.  
-
-It is lightweight, cross-platform (Windows/Linux), and ideal for **quick physical layout checks**.
+An interactive Python application and CLI QA tool to **visualize VLSI DEF and LEF macro placements, standard cells, I/O pins, halos, blockages, rows, and power grids** for ASIC/SoC floorplans. Built with **Tkinter** and **Matplotlib** (batched `PatchCollection`, spatial-grid hit-testing, and zoom-dependent LOD rendering).
 
 ---
 
 ## Features
 
-- Parse DEF and LEF files to extract component placements and macro sizes.  
-- Visualize die area, macros, and pins interactively.  
-- Distinguish between **PLACED**, **FIXED**, and **UNPLACED** macros with color coding.  
-- Identify pin types: **INPUT**, **OUTPUT**, and **INOUT**.  
-- Scroll to zoom, right/middle mouse drag to pan the layout.  
-- Export the visualization as high-resolution PNG.  
-
----
-
-## Requirements
-
-- Python 3.x  
-- Tkinter (usually included with Python)  
-- Matplotlib  
-
-Install Matplotlib if needed:
-
-```
-
-pip install matplotlib
-
-```
+- **IEEE DEF & Multi-LEF Support (`.def`, `.def.gz`, `.lef`, `.lef.gz`)**:
+  - Streaming parser supporting plain and gzipped DEF/LEF files, `#` comments, negative coordinates, and multi-line statements.
+  - Load one or multiple LEF files (tech, stdcell, macro/IO LEFs) with `CLASS` (`BLOCK`, `PAD`, `CORE`), `ORIGIN`, `SIZE`, `SYMMETRY`, `PIN` port shapes (`RECT` + `POLYGON`), and `OBS` obstructions.
+  - Parse `DESIGN`, `UNITS DISTANCE MICRONS`, rectilinear `DIEAREA`, `COMPONENTS` (`PLACED`, `FIXED`, `COVER`, `UNPLACED`, `+ HALO [SOFT]`), `PINS` (multi-`PORT`, `+ LAYER` rects/polygons), `ROWS`, `BLOCKAGES`, `REGIONS`, `GROUPS`, `NETS`, and multi-hop `SPECIALNETS`.
+  - Full 8-orientation transforms (`N`, `S`, `E`, `W`, `FN`, `FS`, `FE`, `FW`) with LEF `ORIGIN` offsets and pin-1 corner orientation markers.
+- **Interactive Floorplan Inspection**:
+  - Background threaded loading, native file browse dialogs (multi-LEF), and PNG export dialog.
+  - Smooth cursor-centered **scroll zoom**, **right/middle mouse drag pan**, **Fit Die**, **Zoom to Selection**, and **`r` reset view**.
+  - **Incremental Layer Control Sidebar**: toggle Die, Rows, Regions, Blockages, Placed/Fixed/Unplaced macros, Standard Cells (`CLASS CORE`), Halos, Macro LEF Pins/OBS, I/O Pin directions, Net Flightlines (fan-in/fan-out for selected macro/pin), SpecialNets, QA overlays, LOD Labels, and individual metal layers (`M1`–`M10`).
+  - **Click Inspector & Wildcard Search**: glob (`*FIFO*`, `lan_en[*]`) or substring search, click-to-inspect in **both DBU and µm**.
+  - **Interactive Ruler with Edge/Corner Snap**: measure `Δx`, `Δy`, and Euclidean distance in µm and DBU.
+- **Automated Floorplan QA & Headless CI Mode**:
+  - $O(N \log N)$ sweep-line checks for **macro overlaps**, **halo violations**, **placement blockage violations**, **out-of-die macros/pins** (including concave L-shape dies), **unplaced components/pins**, and **missing LEF definitions**.
+  - Computes die area ($\text{mm}^2$), separate macro vs. standard-cell utilization %, and pin breakdowns by direction, die side, and metal layer.
+  - Headless `--export`, `--summary` (JSON), and `--check` (`--strict`) flags for OpenROAD/Innovus/ICC2 scripts and CI pipelines.
 
 ---
 
 ## Installation
 
-1. Clone this repository:
+1. Create and activate a virtual environment (recommended):
 
-```
-
-git clone [https://github.com/yourusername/DEF_LEF_Viewer.git](https://github.com/yourusername/DEF_LEF_Viewer.git)
-cd DEF_LEF_Viewer
-
-```
-
-2. (Optional) Create a virtual environment:
-
-```
-
-python -m venv venv
-
+```bash
+python -m venv .venv
 # Linux/Mac
-
-source venv/bin/activate
-
+source .venv/bin/activate
 # Windows
-
-venv\Scripts\activate
-
+.venv\Scripts\activate
 ```
 
-3. Install dependencies:
+2. Install dependencies (or editable package):
 
-```
-
+```bash
 pip install -r requirements.txt
-
+# or with dev/test tools:
+pip install -e ".[dev]"
 ```
 
 ---
 
 ## Usage
 
-Run the application:
+### Interactive GUI
 
-```
-
+```bash
 python viewer.py
-
 ```
 
-You can also specify DEF and LEF files via command-line:
+Or pre-load files from the command line:
 
+```bash
+python viewer.py --def DEF_MACRO1.txt --lef "LEF_2MACRO1 1.txt"
 ```
 
-python viewer.py --def path/to/design.def --lef path/to/library.lef
+Multiple LEF files (including `.lef.gz`) can be passed to `--lef`:
 
+```bash
+def-lef-viewer --def design.def.gz --lef tech.lef stdcells.lef macros.lef.gz
 ```
 
-- Use the GUI entries to load different DEF/LEF files dynamically.  
-- Click **Save PNG** to export the current view.
+### Headless CLI (CI & Scripting)
 
----
+```bash
+python viewer.py --def DEF_MACRO1.txt --lef "LEF_2MACRO1 1.txt" --export floorplan.png --summary metrics.json --check
+```
 
-## File Format Support
-
-- **DEF (Design Exchange Format)**:  
-  - Extracts the **die area**, **macro instances**, and **pins**.  
-  - Supports `UNPLACED`, `PLACED`, and `FIXED` macros.  
-
-- **LEF (Library Exchange Format)**:  
-  - Extracts **macro sizes** for correct scaling in the layout view.
+- `--check` prints the floorplan summary and exits with code `1` if any `ERROR` issues are found (`--strict` also fails on `WARNING` issues).
+- `--summary -` prints the JSON metrics and QA issues directly to stdout.
 
 ---
 
@@ -120,46 +81,30 @@ python viewer.py --def path/to/design.def --lef path/to/library.lef
 
 | Action | Control |
 |--------|---------|
-| Zoom | Scroll wheel |
+| Zoom (cursor-centered) | Mouse scroll wheel |
 | Pan | Right or middle mouse drag |
-| Reset View | Press `r` key |
-| Save as PNG | Click "Save PNG" button |
-| Load new DEF/LEF | Enter paths in text boxes and click "Load" |
+| Fit Die / Reset View | **Fit Die** button or `r` key |
+| Inspect Macro / Pin | Left-click on layout |
+| Measure Distance | Toggle **Ruler** (with optional **Snap**), click two points (`Esc` clears) |
+| Save as PNG | Click **Save PNG...** |
 
 ---
 
-## Example
+## Running Tests
 
-- Load your DEF/LEF files in the GUI.  
-- Placed macros appear in **green**, fixed macros in **blue**, and unplaced macros in **red**.  
-- Pins are visualized as triangles with different colors: **orange = INPUT**, **purple = OUTPUT**, **black = INOUT**.  
-- Labels show instance and cell names for each macro and pin.  
-
-Sample screenshot :
-
-![Example Layout](DEF_LEF_L_shape.png)
-![Example Layout](DEF_LEF_square_shape.png)
+```bash
+pytest -v
+```
 
 ---
 
-## Contributing
+## Examples
 
-Contributions are welcome! You can:
-
-- Add new visualization features.  
-- Support additional DEF/LEF variations.  
-- Improve GUI interactivity.  
-
-Please fork the repository, create a feature branch, and submit a pull request.
+![L-Shape Die Example](DEF_LEF_L_shape.png)
+![Square Die Example](DEF_LEF_square_shape.png)
 
 ---
 
 ## License
 
-This project is released under the **MIT License**.
-
-## Contact
-
-For questions or suggestions, open an issue in this repository or contact the maintainer.
-
-
+Released under the **MIT License**. See [LICENSE](LICENSE) for details.

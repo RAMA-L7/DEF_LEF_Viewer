@@ -1,2 +1,1 @@
-matplotlib
-tk
+matplotlib>=3.7
