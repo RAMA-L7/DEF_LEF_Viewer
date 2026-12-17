@@ -143,5 +143,17 @@ def test_gui_interactions_zoom_pan_ruler_and_search() -> None:
         app._ruler_snap.set(True)
         app._on_mouse_press(SimpleNamespace(inaxes=app.ax, button=1, xdata=2700.0, ydata=1700.0))
         assert app._ruler_p1 == (2800, 1800)
+
+        # Background threaded reload switches designs via queue cleanly
+        import time
+        app.def_entry.delete(0, "end")
+        app.def_entry.insert(0, str(ROOT / "DEF_MACRO1.txt"))
+        app.load_from_entries()
+        deadline = time.time() + 5.0
+        while app._loading and time.time() < deadline:
+            app.update()
+            time.sleep(0.02)
+        assert not app._loading
+        assert len(app.scene.items) == 64
     finally:
         app.destroy()

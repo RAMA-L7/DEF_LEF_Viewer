@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import queue
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -47,6 +48,7 @@ class DefLefViewerApp(tk.Tk):
         self.visibility = LayerVisibility()
         self.selected_name: Optional[str] = None
         self._loading = False
+        self._load_queue: queue.Queue = queue.Queue()
 
         # Interaction state
         self._pan_active = False
@@ -303,19 +305,28 @@ class DefLefViewerApp(tk.Tk):
         def _worker() -> None:
             try:
                 res = _parse_and_analyze()
-                self.after(0, lambda: _finish(res))
+                self._load_queue.put(("ok", res))
             except Exception as exc:
-                err_msg = str(exc)
-
-                def _on_err() -> None:
-                    self._loading = False
-                    self.load_btn.config(state=tk.NORMAL)
-                    self.status_var.set("Load failed.")
-                    messagebox.showerror("Load Error", err_msg)
-
-                self.after(0, _on_err)
+                self._load_queue.put(("err", str(exc)))
 
         threading.Thread(target=_worker, daemon=True).start()
+        self.after(30, lambda: self._poll_load_queue(_finish))
+
+    def _poll_load_queue(self, on_success) -> None:
+        try:
+            kind, payload = self._load_queue.get_nowait()
+        except queue.Empty:
+            if self._loading:
+                self.after(30, lambda: self._poll_load_queue(on_success))
+            return
+
+        if kind == "ok":
+            on_success(payload)
+        else:
+            self._loading = False
+            self.load_btn.config(state=tk.NORMAL)
+            self.status_var.set("Load failed.")
+            messagebox.showerror("Load Error", payload)
 
     def save_png(self) -> None:
         base = os.path.splitext(os.path.basename(self.def_path or "floorplan"))[0]
