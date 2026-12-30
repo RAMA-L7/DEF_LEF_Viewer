@@ -31,6 +31,8 @@
   const zoomSelBtn = document.getElementById("zoomSelBtn");
   const statusBar = document.getElementById("statusBar");
   const errorBanner = document.getElementById("errorBanner");
+  const loadingOverlay = document.getElementById("loadingOverlay");
+  const loadingLabel = document.getElementById("loadingLabel");
 
   let data = null;
   let view = { x0: 0, y0: 0, x1: 1000, y1: 1000 };
@@ -41,6 +43,15 @@
   let rulerP1 = null;
   let rulerP2 = null;
   let panState = { active: false, moved: false, startX: 0, startY: 0, startView: null };
+  let touchState = {
+    mode: "none",
+    moved: false,
+    startX: 0,
+    startY: 0,
+    startView: null,
+    startDist: 0,
+    startMidWorld: null,
+  };
   let sceneRequestSeq = 0;
 
   // WebGL2 instanced renderer state
@@ -292,7 +303,11 @@
   }
 
   async function loadSceneBinary(binaryUrl, reqSeq, fallbackCount) {
-    if (!glReady || !binaryUrl) return;
+    if (!glReady || !binaryUrl) {
+      if (reqSeq === sceneRequestSeq) setLoading(false);
+      return;
+    }
+    setLoading(true, "Streaming WebGL2 geometry buffer...");
     try {
       const res = await fetch(binaryUrl);
       if (!res.ok) throw new Error(`Binary fetch failed: HTTP ${res.status}`);
@@ -317,6 +332,8 @@
       glHasData = false;
       glInstanceCount = 0;
       render();
+    } finally {
+      if (reqSeq === sceneRequestSeq) setLoading(false);
     }
   }
 
@@ -417,6 +434,16 @@
     } else {
       errorBanner.textContent = msg;
       errorBanner.classList.remove("hidden");
+    }
+  }
+
+  function setLoading(active, msg = "Loading floorplan...") {
+    if (!loadingOverlay) return;
+    if (active) {
+      if (loadingLabel) loadingLabel.textContent = msg;
+      loadingOverlay.classList.remove("hidden");
+    } else {
+      loadingOverlay.classList.add("hidden");
     }
   }
 
@@ -1120,6 +1147,7 @@
 
   function applyFloorplanData(payload) {
     if (payload.error) {
+      setLoading(false);
       showError(payload.error);
       return;
     }
@@ -1135,8 +1163,10 @@
     visibility.hidden_metals.clear();
     populateUI();
     setBounds(data.full_bounds, 0.06, 0.08);
-    if (payload.binary_url) {
+    if (payload.binary_url && glReady) {
       loadSceneBinary(payload.binary_url, reqSeq, payload.component_count);
+    } else {
+      setLoading(false);
     }
   }
 
@@ -1175,11 +1205,13 @@
     fd.append("def_file", defInput.files[0]);
     for (const f of lefInput.files) fd.append("lef_files", f);
     statusBar.textContent = "Uploading and analyzing DEF/LEF...";
+    setLoading(true, "Uploading and analyzing DEF/LEF...");
     try {
       const res = await fetch("/api/analyze", { method: "POST", body: fd });
       const payload = await res.json();
       applyFloorplanData(payload);
     } catch (err) {
+      setLoading(false);
       showError(String(err));
     }
   });
@@ -1187,11 +1219,13 @@
   async function loadSample(name) {
     if (!name) return;
     statusBar.textContent = `Loading sample '${name}'...`;
+    setLoading(true, `Loading sample '${name}'...`);
     try {
       const res = await fetch(`/api/sample?name=${encodeURIComponent(name)}`);
       const payload = await res.json();
       applyFloorplanData(payload);
     } catch (err) {
+      setLoading(false);
       showError(String(err));
     }
   }
@@ -1387,6 +1421,170 @@
       render();
     }
   });
+
+  // Touch interactions: 1-finger pan, 2-finger pinch-to-zoom, tap to inspect/ruler
+  function touchDistance(t0, t1) {
+    return Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+  }
+
+  function touchMidpoint(t0, t1, rect) {
+    return {
+      x: (t0.clientX + t1.clientX) * 0.5 - rect.left,
+      y: (t0.clientY + t1.clientY) * 0.5 - rect.top,
+    };
+  }
+
+  canvas.addEventListener("touchstart", (e) => {
+    if (!data) return;
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      touchState = {
+        mode: "pan",
+        moved: false,
+        startX: t.clientX,
+        startY: t.clientY,
+        startView: { ...view },
+        startDist: 0,
+        startMidWorld: null,
+      };
+    } else if (e.touches.length >= 2) {
+      const [t0, t1] = [e.touches[0], e.touches[1]];
+      const mid = touchMidpoint(t0, t1, rect);
+      touchState = {
+        mode: "pinch",
+        moved: true,
+        startX: 0,
+        startY: 0,
+        startView: { ...view },
+        startDist: Math.max(touchDistance(t0, t1), 1),
+        startMidWorld: screenToWorld(mid.x, mid.y),
+      };
+    }
+  }, { passive: false });
+
+  canvas.addEventListener("touchmove", (e) => {
+    if (!data || touchState.mode === "none") return;
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    if (touchState.mode === "pan" && e.touches.length === 1) {
+      const t = e.touches[0];
+      const dx = t.clientX - touchState.startX;
+      const dy = t.clientY - touchState.startY;
+      if (Math.hypot(dx, dy) > 4) touchState.moved = true;
+      const dpr = window.devicePixelRatio || 1;
+      const scale = getScale();
+      const wxShift = (dx * dpr) / scale;
+      const wyShift = (dy * dpr) / scale;
+      view = {
+        x0: touchState.startView.x0 - wxShift,
+        x1: touchState.startView.x1 - wxShift,
+        y0: touchState.startView.y0 + wyShift,
+        y1: touchState.startView.y1 + wyShift,
+      };
+      render();
+    } else if (e.touches.length >= 2) {
+      const [t0, t1] = [e.touches[0], e.touches[1]];
+      const mid = touchMidpoint(t0, t1, rect);
+      const dist = Math.max(touchDistance(t0, t1), 1);
+      if (touchState.mode !== "pinch" || !touchState.startMidWorld) {
+        touchState = {
+          mode: "pinch",
+          moved: true,
+          startX: 0,
+          startY: 0,
+          startView: { ...view },
+          startDist: dist,
+          startMidWorld: screenToWorld(mid.x, mid.y),
+        };
+        return;
+      }
+      const zoomFactor = touchState.startDist / dist;
+      const sv = touchState.startView;
+      const sw = sv.x1 - sv.x0;
+      const sh = sv.y1 - sv.y0;
+      const dpr = window.devicePixelRatio || 1;
+      const newW = sw * zoomFactor;
+      const newH = sh * zoomFactor;
+      const newScale = Math.min(canvas.width / Math.max(newW, 1), canvas.height / Math.max(newH, 1));
+      const anchor = touchState.startMidWorld;
+      const cx = anchor.x - (mid.x * dpr - canvas.width * 0.5) / newScale;
+      const cy = anchor.y + (mid.y * dpr - canvas.height * 0.5) / newScale;
+      view = {
+        x0: cx - newW * 0.5,
+        x1: cx + newW * 0.5,
+        y0: cy - newH * 0.5,
+        y1: cy + newH * 0.5,
+      };
+      render();
+    }
+  }, { passive: false });
+
+  function handleTouchEnd(e) {
+    if (!data) {
+      touchState.mode = "none";
+      return;
+    }
+    if (e.touches.length === 1 && touchState.mode === "pinch") {
+      // Transition cleanly back to 1-finger pan without jumping
+      const t = e.touches[0];
+      touchState = {
+        mode: "pan",
+        moved: true,
+        startX: t.clientX,
+        startY: t.clientY,
+        startView: { ...view },
+        startDist: 0,
+        startMidWorld: null,
+      };
+      return;
+    }
+    if (e.touches.length === 0) {
+      const wasTap = touchState.mode === "pan" && !touchState.moved;
+      const tapX = touchState.startX;
+      const tapY = touchState.startY;
+      touchState.mode = "none";
+      if (!wasTap) return;
+      const rect = canvas.getBoundingClientRect();
+      const w = screenToWorld(tapX - rect.left, tapY - rect.top);
+      if (rulerMode) {
+        const snapped = snapPoint(w.x, w.y);
+        if (!rulerP1 || (rulerP1 && rulerP2)) {
+          rulerP1 = snapped;
+          rulerP2 = null;
+          statusBar.textContent = `Ruler start: (${Math.round(snapped[0])}, ${Math.round(snapped[1])}) DBU — tap destination`;
+          render();
+        } else {
+          rulerP2 = snapped;
+          const dx = Math.abs(rulerP2[0] - rulerP1[0]);
+          const dy = Math.abs(rulerP2[1] - rulerP1[1]);
+          const dist = Math.hypot(dx, dy);
+          const u = data.units;
+          inspectorPre.textContent =
+            `Ruler Measurement:\n` +
+            `  P1: (${Math.round(rulerP1[0])}, ${Math.round(rulerP1[1])}) DBU (${(rulerP1[0]/u).toFixed(3)}, ${(rulerP1[1]/u).toFixed(3)}) um\n` +
+            `  P2: (${Math.round(rulerP2[0])}, ${Math.round(rulerP2[1])}) DBU (${(rulerP2[0]/u).toFixed(3)}, ${(rulerP2[1]/u).toFixed(3)}) um\n` +
+            `  dX: ${(dx/u).toFixed(3)} um (${Math.round(dx)} DBU)\n` +
+            `  dY: ${(dy/u).toFixed(3)} um (${Math.round(dy)} DBU)\n` +
+            `  Distance: ${(dist/u).toFixed(3)} um (${Math.round(dist)} DBU)`;
+          statusBar.textContent = `Ruler: ${(dist/u).toFixed(3)} um (dX=${(dx/u).toFixed(3)}, dY=${(dy/u).toFixed(3)} um)`;
+          render();
+        }
+        return;
+      }
+      const hit = hitTest(w.x, w.y);
+      if (hit) {
+        selectedName = hit.name;
+        inspectorPre.textContent = Object.entries(hit.details).map(([k, v]) => `${k}: ${v}`).join("\n");
+        document.querySelector('.tab-btn[data-tab="inspectorTab"]').click();
+        render();
+      }
+    }
+  }
+
+  canvas.addEventListener("touchend", handleTouchEnd, { passive: false });
+  canvas.addEventListener("touchcancel", handleTouchEnd, { passive: false });
 
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && quickstartModal && !quickstartModal.classList.contains("hidden")) {

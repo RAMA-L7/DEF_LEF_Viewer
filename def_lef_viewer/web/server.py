@@ -438,21 +438,30 @@ def _discover_samples() -> dict[str, dict[str, Any]]:
             "def_path": l_def,
             "lef_paths": [lef_sample],
         }
-    ispd_dir = Path(
-        os.environ.get(
-            "DEF_LEF_ISPD19_DIR",
-            r"C:\Users\91846\.gemini\antigravity\brain\0ae1bbac-7b21-4eb7-8b13-28c7309c3346\scratch\ispd19_test10\ispd19_test10",
+    ispd_candidates: list[Path] = []
+    env_ispd = os.environ.get("DEF_LEF_ISPD19_DIR")
+    if env_ispd:
+        ispd_candidates.append(Path(env_ispd))
+    ispd_candidates.append(REPO_ROOT / "benchmarks" / "ispd19_test10")
+    ispd_candidates.append(
+        Path(
+            r"C:\Users\91846\.gemini\antigravity\brain\0ae1bbac-7b21-4eb7-8b13-28c7309c3346\scratch\ispd19_test10\ispd19_test10"
         )
     )
-    ispd_def = ispd_dir / "ispd19_test10.input.def"
-    ispd_lef = ispd_dir / "ispd19_test10.input.lef"
-    if ispd_def.is_file() and ispd_lef.is_file():
-        samples["ispd19_test10"] = {
-            "id": "ispd19_test10",
-            "label": "ISPD19 test10 — 899K Cells, 79 Macros, 9 Metals",
-            "def_path": ispd_def,
-            "lef_paths": [ispd_lef],
-        }
+    for ispd_dir in ispd_candidates:
+        try:
+            ispd_def = ispd_dir / "ispd19_test10.input.def"
+            ispd_lef = ispd_dir / "ispd19_test10.input.lef"
+            if ispd_def.is_file() and ispd_lef.is_file():
+                samples["ispd19_test10"] = {
+                    "id": "ispd19_test10",
+                    "label": "ISPD19 test10 — 899K Cells, 79 Macros, 9 Metals",
+                    "def_path": ispd_def,
+                    "lef_paths": [ispd_lef],
+                }
+                break
+        except OSError:
+            continue
     return samples
 
 
@@ -493,16 +502,21 @@ class FloorplanRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def _send_file(self, path: Path) -> None:
+    def _send_file(self, path: Path, cache_control: str = "no-store") -> None:
         if not path.is_file():
             self.send_error(HTTPStatus.NOT_FOUND, "Not found")
             return
         ctype, _ = mimetypes.guess_type(str(path))
+        ctype = ctype or "application/octet-stream"
+        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml"):
+            content_type = f"{ctype}; charset=utf-8"
+        else:
+            content_type = ctype
         data = path.read_bytes()
         self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         self.end_headers()
         self.wfile.write(data)
 
@@ -525,6 +539,13 @@ class FloorplanRequestHandler(BaseHTTPRequestHandler):
             return
         if parsed.path in ("/styles.css", "/app.js", "/landing.css", "/site.js"):
             self._send_file(STATIC_DIR / parsed.path.lstrip("/"))
+            return
+        if parsed.path.startswith("/img/") and parsed.path.endswith(".png"):
+            filename = parsed.path[len("/img/") :]
+            if not filename or ".." in filename or "/" in filename or "\\" in filename:
+                self.send_error(HTTPStatus.NOT_FOUND, "Not found")
+                return
+            self._send_file(STATIC_DIR / "img" / filename, cache_control="public, max-age=3600")
             return
         if parsed.path == "/api/health":
             self._send_json({"status": "ok"})

@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: def-lef-viewer
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: PORT
+        value: "8765"

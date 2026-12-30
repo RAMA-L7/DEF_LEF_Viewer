@@ -534,6 +534,63 @@ main {
   color: #f8fafc;
 }
 
+/* Visual Gallery */
+.bench-gallery {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+}
+
+.bench-shot {
+  margin: 0;
+  border-radius: 13px;
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  transition: border-color 0.18s, transform 0.18s;
+}
+
+.bench-shot:hover {
+  border-color: var(--border-accent);
+  transform: translateY(-2px);
+}
+
+.bench-shot img {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  object-fit: cover;
+  display: block;
+  background: #020617;
+  border-bottom: 1px solid var(--border);
+}
+
+.bench-shot figcaption {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.bench-shot figcaption strong {
+  font-size: 14px;
+  color: #f8fafc;
+}
+
+.bench-shot figcaption span {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.bench-shot code {
+  color: #bae6fd;
+  background: rgba(56, 189, 248, 0.1);
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
 /* Timing bar chart */
 .chart-card {
   padding: 24px;
@@ -759,6 +816,7 @@ main {
   .hero-3d-wrap { height: 320px; }
   .grid-3 { grid-template-columns: repeat(2, 1fr); }
   .grid-4 { grid-template-columns: repeat(2, 1fr); }
+  .bench-gallery { grid-template-columns: repeat(2, 1fr); }
   .arch-strip { grid-template-columns: 1fr; }
   .stats-bar { grid-template-columns: repeat(2, 1fr); }
 }
@@ -778,7 +836,7 @@ main {
   }
   .nav-links.open { display: flex; }
   .menu-btn { display: inline-flex; }
-  .grid-3, .grid-2, .grid-4 { grid-template-columns: 1fr; }
+  .grid-3, .grid-2, .grid-4, .bench-gallery { grid-template-columns: 1fr; }
   .bench-stats { grid-template-columns: 1fr; }
   .bar-row { grid-template-columns: 1fr; gap: 4px; }
   .bar-val { text-align: left; }

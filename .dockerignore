@@ -1,0 +1,8 @@
+.venv
+.git
+__pycache__
+**/__pycache__
+.pytest_cache
+benchmarks
+tests
+DEF_LEF_*.png

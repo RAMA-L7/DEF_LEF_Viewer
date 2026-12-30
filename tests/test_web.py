@@ -1,5 +1,6 @@
 """Integration tests for the DEF/LEF Viewer web server and JSON API."""
 
+import http.client
 import json
 import struct
 import threading
@@ -46,16 +47,31 @@ def test_web_server_routes_samples_and_upload() -> None:
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
     try:
-        with urllib.request.urlopen(f"{srv.url}/") as resp:
-            html = resp.read().decode("utf-8")
-            assert resp.status == 200
-            assert resp.headers.get("Cache-Control") == "no-store"
-            assert "DEF/LEF Floorplan Viewer" in html
+        for page_path in ("/", "/features", "/benchmarks", "/docs", "/app"):
+            with urllib.request.urlopen(f"{srv.url}{page_path}") as resp:
+                html = resp.read().decode("utf-8")
+                assert resp.status == 200
+                assert resp.headers.get("Cache-Control") == "no-store"
+                assert "DEF/LEF" in html
 
-        for static_path in ("/styles.css", "/app.js"):
+        for static_path in ("/landing.css", "/site.js", "/styles.css", "/app.js"):
             with urllib.request.urlopen(f"{srv.url}{static_path}") as resp:
                 assert resp.status == 200
                 assert resp.headers.get("Cache-Control") == "no-store"
+
+        with urllib.request.urlopen(f"{srv.url}/api/health") as resp:
+            assert resp.status == 200
+            assert json.loads(resp.read().decode("utf-8")) == {"status": "ok"}
+
+        for bad_img_path in ("/img/does_not_exist.png", "/img/../server.py"):
+            conn = http.client.HTTPConnection(srv.host, srv.port, timeout=5)
+            try:
+                conn.request("GET", bad_img_path)
+                resp = conn.getresponse()
+                resp.read()
+                assert resp.status == 404, f"Expected 404 for {bad_img_path}, got {resp.status}"
+            finally:
+                conn.close()
 
         with urllib.request.urlopen(f"{srv.url}/api/samples") as resp:
             samples = json.loads(resp.read().decode("utf-8"))["samples"]

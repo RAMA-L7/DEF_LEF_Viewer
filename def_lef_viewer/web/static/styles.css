@@ -156,6 +156,7 @@ select, input[type="text"] {
   pointer-events: auto;
   cursor: crosshair;
   background: transparent;
+  touch-action: none;
 }
 
 .legend-card {
@@ -209,6 +210,60 @@ select, input[type="text"] {
   border-radius: 6px;
   font-size: 12px;
   max-width: 480px;
+}
+
+.loading-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(2px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: auto;
+}
+
+.loading-card {
+  width: min(320px, 84%);
+  background: #0f172a;
+  color: #f8fafc;
+  border: 1px solid #334155;
+  border-radius: 10px;
+  padding: 14px 16px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.25);
+}
+
+.loading-bar-track {
+  position: relative;
+  height: 6px;
+  background: #1e293b;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.loading-bar-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 40%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2563eb, #38bdf8, #22c55e);
+  animation: loadingSlide 1.15s ease-in-out infinite;
+}
+
+@keyframes loadingSlide {
+  0% { left: -40%; }
+  50% { left: 60%; }
+  100% { left: 100%; }
+}
+
+.loading-label {
+  margin-top: 8px;
+  font-size: 12px;
+  font-family: ui-monospace, Consolas, monospace;
+  color: #cbd5e1;
+  text-align: center;
 }
 
 .hidden {
