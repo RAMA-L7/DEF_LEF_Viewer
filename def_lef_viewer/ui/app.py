@@ -202,6 +202,7 @@ class DefLefViewerApp(tk.Tk):
             ("specialnets", "SpecialNets (PDN)"),
             ("tracks", "Routing Tracks"),
             ("routed_nets", "Routed Signal Nets"),
+            ("vias", "Vias / Cut Layers"),
             ("density_heatmap", "StdCell Density Heatmap"),
             ("flightlines", "Net Flightlines (Selected / Top)"),
             ("qa_issues", "QA Issue Highlights"),
@@ -355,11 +356,11 @@ class DefLefViewerApp(tk.Tk):
         base = os.path.splitext(os.path.basename(self.def_path or "floorplan"))[0]
         initial_dir = os.path.dirname(self.def_path) if self.def_path else os.getcwd()
         out = filedialog.asksaveasfilename(
-            title="Save Floorplan PNG",
+            title="Save Floorplan Export",
             initialdir=initial_dir,
             initialfile=f"{base}_view.png",
             defaultextension=".png",
-            filetypes=[("PNG image", "*.png")],
+            filetypes=[("PNG image", "*.png"), ("SVG vector", "*.svg"), ("PDF vector", "*.pdf")],
         )
         if not out:
             return

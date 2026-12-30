@@ -59,6 +59,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Render LEF macro OBS geometries in headless export.",
     )
     parser.add_argument(
+        "--show-vias",
+        action="store_true",
+        help="Render via/cut layer geometries in headless export.",
+    )
+    parser.add_argument(
         "--flightlines",
         action="store_true",
         help="Render signal net flightlines in headless export.",
@@ -181,6 +186,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         fig, ax = plt.subplots(figsize=(16, 12))
         vis = LayerVisibility(
             macro_obs=args.show_obs,
+            vias=args.show_vias,
             flightlines=args.flightlines,
             labels=not args.no_labels,
         )

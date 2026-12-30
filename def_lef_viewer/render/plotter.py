@@ -52,6 +52,7 @@ COLORS = {
     "pin_out": "#9467bd",
     "pin_inout": "#121210",
     "flightline": "#0ea5e9",
+    "via": "#d946ef",
     "qa_error": "#ef4444",
     "highlight": "#fde047",
 }
@@ -118,6 +119,7 @@ class LayerVisibility:
     specialnets: bool = True
     tracks: bool = False
     routed_nets: bool = False
+    vias: bool = False
     density_heatmap: bool = False
     flightlines: bool = False
     qa_issues: bool = True
@@ -408,6 +410,7 @@ def apply_visibility(scene: RenderScene, vis: LayerVisibility) -> None:
         "pins_output": vis.pins_output,
         "pins_inout": vis.pins_inout,
         "tracks": vis.tracks,
+        "vias": vis.vias,
         "density_heatmap": vis.density_heatmap,
         "flightlines": vis.flightlines,
         "qa_issues": vis.qa_issues,
@@ -940,8 +943,58 @@ def draw_scene(
                 ),
             )
 
-    # 7. I/O Pins (triangles + DEF LAYER rects & polygons)
+    # 6c. Vias / Cut layers (batched, capped at 5,000 vias)
     die_span = max(die_bbox.width, die_bbox.height, float(units))
+    max_vias = 5000
+    via_patches: list[patches.Rectangle] = []
+    via_count = 0
+    via_half = max(die_span * 0.0015, float(units) * 0.1)
+    for net_list in (def_data.nets, def_data.specialnets):
+        if via_count >= max_vias:
+            break
+        for net in net_list:
+            if not net.vias:
+                continue
+            for via_name, vx, vy in net.vias:
+                if via_count >= max_vias:
+                    break
+                vdef = def_data.vias.get(via_name)
+                if vdef is not None and vdef.layers:
+                    for lr in vdef.layers:
+                        via_patches.append(
+                            patches.Rectangle(
+                                (vx + lr.rect.x0, vy + lr.rect.y0),
+                                max(lr.rect.width, 1.0),
+                                max(lr.rect.height, 1.0),
+                            )
+                        )
+                else:
+                    via_patches.append(
+                        patches.Rectangle(
+                            (vx - via_half, vy - via_half),
+                            via_half * 2.0,
+                            via_half * 2.0,
+                        )
+                    )
+                via_count += 1
+            if via_count >= max_vias:
+                break
+    if via_patches:
+        _reg(
+            "vias",
+            ax.add_collection(
+                PatchCollection(
+                    via_patches,
+                    facecolors=COLORS["via"],
+                    edgecolors="#0f172a",
+                    linewidths=0.35,
+                    alpha=0.85,
+                    zorder=5,
+                )
+            ),
+        )
+
+    # 7. I/O Pins (triangles + DEF LAYER rects & polygons)
     tri_radius = die_span * 0.004
     pin_tris: dict[str, list[patches.RegularPolygon]] = {"INPUT": [], "OUTPUT": [], "INOUT": []}
     pin_layer_shapes: dict[str, list[patches.Patch]] = {}

@@ -185,3 +185,94 @@ def fast_scan_component_coords(
         ys = np.ascontiguousarray(ys)
 
     return xs, ys, total_count
+
+
+_OVERLAP_CHUNK_SIZE = 65_536
+
+
+def fast_overlap_counts_columnar(
+    cols: ColumnarComponents,
+    *,
+    chunk_size: int = _OVERLAP_CHUNK_SIZE,
+) -> dict[str, int]:
+    """Count pairwise bounding-box overlaps on columnar component arrays.
+
+    Filters to placed components with finite, non-degenerate bounding boxes
+    (excluding ``STATUS_UNPLACED``), sorts by ``x0`` with ``np.argsort``, and
+    performs sweep-line interval overlap detection using ``np.searchsorted``
+    in bounded-memory chunks.
+    """
+    zero = {
+        "macro_macro": 0,
+        "macro_stdcell": 0,
+        "stdcell_stdcell": 0,
+        "total": 0,
+    }
+    if len(cols) < 2:
+        return zero
+    if chunk_size < 1:
+        raise ValueError("chunk_size must be >= 1")
+
+    valid = (
+        (cols.status_code != STATUS_UNPLACED)
+        & np.isfinite(cols.x0)
+        & np.isfinite(cols.y0)
+        & np.isfinite(cols.x1)
+        & np.isfinite(cols.y1)
+        & (cols.x1 > cols.x0)
+        & (cols.y1 > cols.y0)
+    )
+    idx = np.flatnonzero(valid)
+    n = int(idx.shape[0])
+    if n < 2:
+        return zero
+
+    order = np.argsort(cols.x0[idx])
+    idx = idx[order]
+
+    x0 = cols.x0[idx]
+    y0 = cols.y0[idx]
+    x1 = cols.x1[idx]
+    y1 = cols.y1[idx]
+    is_std = cols.is_stdcell[idx]
+
+    overlap_end = np.searchsorted(x0, x1, side="left")
+    starts = np.arange(n, dtype=np.intp) + 1
+    active = np.flatnonzero(overlap_end > starts)
+
+    macro_macro = 0
+    macro_stdcell = 0
+    stdcell_stdcell = 0
+
+    for i_np in active:
+        i = int(i_np)
+        s = i + 1
+        e = int(overlap_end[i])
+        xi0 = x0[i]
+        yi0 = y0[i]
+        yi1 = y1[i]
+        std_i = bool(is_std[i])
+
+        for cs in range(s, e, chunk_size):
+            ce = cs + chunk_size
+            if ce > e:
+                ce = e
+            hit = (x1[cs:ce] > xi0) & (y0[cs:ce] < yi1) & (y1[cs:ce] > yi0)
+            total_hits = int(np.count_nonzero(hit))
+            if total_hits == 0:
+                continue
+            std_hits = int(np.count_nonzero(hit & is_std[cs:ce]))
+            macro_hits = total_hits - std_hits
+            if std_i:
+                stdcell_stdcell += std_hits
+                macro_stdcell += macro_hits
+            else:
+                macro_stdcell += std_hits
+                macro_macro += macro_hits
+
+    return {
+        "macro_macro": macro_macro,
+        "macro_stdcell": macro_stdcell,
+        "stdcell_stdcell": stdcell_stdcell,
+        "total": macro_macro + macro_stdcell + stdcell_stdcell,
+    }

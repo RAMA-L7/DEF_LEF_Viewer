@@ -1,5 +1,10 @@
 # DEF/LEF Macro & Floorplan Viewer
 
+[![CI](https://github.com/RAMA-L7/DEF_LEF_Viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/RAMA-L7/DEF_LEF_Viewer/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![Release](https://img.shields.io/github/v/release/RAMA-L7/DEF_LEF_Viewer?label=release)](https://github.com/RAMA-L7/DEF_LEF_Viewer/releases/tag/v1.0.0)
+
 An open-source, GPU-accelerated Python application, multi-page website, and CLI QA tool to **visualize VLSI DEF and LEF macro placements, standard cells, I/O pins, halos, blockages, rows, routing tracks, and power grids** for ASIC/SoC floorplans. Built with **WebGL2** (browser), **Tkinter/Matplotlib** (desktop), and a vectorized **NumPy** sweep-line QA engine.
 
 ![DEF/LEF Floorplan Viewer Live Demo](docs/demo.gif)
@@ -24,7 +29,7 @@ An open-source, GPU-accelerated Python application, multi-page website, and CLI 
   - Dual-layer web viewport: **WebGL2 instanced quad shader** (`drawArraysInstanced`) fed by a compact binary `Float32Array` API (`/api/scene/<scene_id>.bin`, 32 bytes/instance, LRU cached) paired with a transparent **Canvas 2D HUD overlay** (with automatic Canvas 2D fallback).
   - Background threaded loading, native file browse dialogs (multi-LEF), Quickstart modal, and composited PNG export.
   - Smooth cursor-centered **scroll zoom**, **right/middle mouse drag pan**, **mobile touch gestures** (1-finger pan, 2-finger pinch zoom), **Fit Die**, **Zoom to Selection**, and **`r` reset view**.
-  - **Incremental Layer Control Sidebar**: toggle Die, Rows, Regions, Blockages, Placed/Fixed/Unplaced macros, Standard Cells (`CLASS CORE`), **Density Heatmap**, **Routing Tracks**, **Routed Signal Wires**, Halos, Macro LEF Pins/OBS, I/O Pin directions, Net Flightlines (fan-in/fan-out for selected macro/pin), SpecialNets, QA overlays, LOD Labels, and individual metal layers (`M1`–`M10`).
+  - **Incremental Layer Control Sidebar**: toggle Die, Rows, Regions, Blockages, Placed/Fixed/Unplaced macros, Standard Cells (`CLASS CORE`), **Density Heatmap**, **Routing Tracks**, **Routed Signal Wires**, **Vias** (`--show-vias`), Halos, Macro LEF Pins/OBS, I/O Pin directions, Net Flightlines (fan-in/fan-out for selected macro/pin), SpecialNets, QA overlays, LOD Labels, and individual metal layers (`M1`–`M10`).
   - **Click Inspector & Wildcard Search**: glob (`*FIFO*`, `lan_en[*]`) or substring search, click-to-inspect in **both DBU and µm**.
   - **Interactive Ruler with Edge/Corner Snap**: measure `Δx`, `Δy`, and Euclidean distance in µm and DBU.
 - **Automated Floorplan QA, Determinism & Headless CI Mode**:
@@ -120,6 +125,8 @@ def-lef-viewer --def design.def.gz --lef tech.lef stdcells.lef macros.lef.gz
 python viewer.py --def DEF_MACRO1.txt --lef "LEF_2MACRO1 1.txt" --export floorplan.png --summary metrics.json --check
 ```
 
+- `--export <path>` supports raster PNG as well as **SVG/PDF vector export** (e.g., `--export floorplan.svg` or `--export floorplan.pdf`).
+- `--show-vias` renders parsed DEF/LEF via cuts on exported layouts and interactive views.
 - `--check` prints the floorplan summary and exits with code `1` if any `ERROR` issues are found (`--strict` also fails on `WARNING` issues).
 - `--summary -` prints the JSON metrics and QA issues directly to stdout.
 - `--diff <after.def>` compares `--def <before.def>` against `<after.def>` using `--lef ...` and emits a JSON floorplan diff (moved macros, orientation flips, pin deltas, and utilization delta) to stdout or `--summary <path>`.
