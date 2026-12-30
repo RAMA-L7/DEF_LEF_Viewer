@@ -2,6 +2,8 @@
 
 An open-source, GPU-accelerated Python application, multi-page website, and CLI QA tool to **visualize VLSI DEF and LEF macro placements, standard cells, I/O pins, halos, blockages, rows, routing tracks, and power grids** for ASIC/SoC floorplans. Built with **WebGL2** (browser), **Tkinter/Matplotlib** (desktop), and a vectorized **NumPy** sweep-line QA engine.
 
+![DEF/LEF Floorplan Viewer Live Demo](docs/demo.gif)
+
 ---
 
 ## Features
