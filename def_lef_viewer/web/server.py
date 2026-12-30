@@ -796,6 +796,9 @@ class FloorplanRequestHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/diff":
             self._handle_diff()
             return
+        if parsed.path == "/api/guide":
+            self._handle_guide()
+            return
         self.send_error(HTTPStatus.NOT_FOUND, "Not found")
 
     def _handle_analyze(self, parsed: Any) -> None:
@@ -894,6 +897,41 @@ class FloorplanRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(diff.to_dict())
         except ImportError as exc:
             self._send_json({"error": f"Diff module unavailable: {exc}"}, status=HTTPStatus.NOT_IMPLEMENTED)
+        except Exception as exc:
+            self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+
+    def _handle_guide(self) -> None:
+        if not self._check_post_guards():
+            return
+
+        body = self._read_bounded_body()
+        if body is None:
+            return
+
+        try:
+            ctype = self.headers.get("Content-Type", "")
+            fields = _parse_multipart_fields(ctype, body)
+            guide_items = fields.get("guide_file") or []
+            if not guide_items:
+                self._send_json(
+                    {"error": "Please provide a guide_file upload (.guide or .guide.gz)."},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
+
+            with tempfile.TemporaryDirectory() as tmpdir:
+                tmp = Path(tmpdir)
+                guide_name, guide_bytes = guide_items[-1]
+                safe_name = os.path.basename(guide_name) or "route.guide"
+                guide_path = tmp / safe_name
+                guide_path.write_bytes(guide_bytes)
+
+                from def_lef_viewer.parsers.guide_parser import parse_route_guide
+
+                grid = parse_route_guide(guide_path, nx=32, ny=32, max_nets=50000)
+                self._send_json(grid)
+        except ImportError as exc:
+            self._send_json({"error": f"Guide parser unavailable: {exc}"}, status=HTTPStatus.NOT_IMPLEMENTED)
         except Exception as exc:
             self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
 

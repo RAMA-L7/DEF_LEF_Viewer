@@ -14,8 +14,10 @@ from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolb
 from matplotlib.lines import Line2D
 
 from def_lef_viewer.checks.floorplan import FloorplanReport, Issue, analyze_floorplan
+from def_lef_viewer.diff import FloorplanDiff, diff_floorplans
 from def_lef_viewer.model import DefData, MacroDef
 from def_lef_viewer.parsers import parse_def, parse_lef_files
+from def_lef_viewer.parsers.guide_parser import parse_route_guide
 from def_lef_viewer.render.plotter import (
     LayerVisibility,
     RenderScene,
@@ -61,6 +63,11 @@ class DefLefViewerApp(tk.Tk):
         self._ruler_artist: Optional[Line2D] = None
         self._ruler_text = None
 
+        # Route-guide congestion overlay state
+        self._guide_data: Optional[dict] = None
+        self._guide_artist = None
+        self._guide_visible = False
+
         self._layer_vars: dict[str, tk.BooleanVar] = {}
         self._metal_vars: dict[str, tk.BooleanVar] = {}
 
@@ -84,17 +91,29 @@ class DefLefViewerApp(tk.Tk):
         ctrl.pack(fill=tk.X)
 
         ttk.Label(ctrl, text="DEF:").pack(side=tk.LEFT, padx=(0, 3))
-        self.def_entry = ttk.Entry(ctrl, width=36)
+        self.def_entry = ttk.Entry(ctrl, width=28)
         self.def_entry.pack(side=tk.LEFT, padx=2)
         ttk.Button(ctrl, text="Browse...", command=self._browse_def).pack(side=tk.LEFT, padx=(0, 6))
 
         ttk.Label(ctrl, text="LEF(s):").pack(side=tk.LEFT, padx=(0, 3))
-        self.lef_entry = ttk.Entry(ctrl, width=36)
+        self.lef_entry = ttk.Entry(ctrl, width=28)
         self.lef_entry.pack(side=tk.LEFT, padx=2)
         ttk.Button(ctrl, text="Browse...", command=self._browse_lefs).pack(side=tk.LEFT, padx=(0, 6))
 
         self.load_btn = ttk.Button(ctrl, text="Load", command=self.load_from_entries)
         self.load_btn.pack(side=tk.LEFT, padx=2)
+        self.diff_btn = ttk.Button(ctrl, text="Diff DEFs...", command=self._on_diff_defs)
+        self.diff_btn.pack(side=tk.LEFT, padx=2)
+        self.guide_btn = ttk.Button(ctrl, text="Load Guide...", command=self._on_load_guide)
+        self.guide_btn.pack(side=tk.LEFT, padx=2)
+        self.guide_toggle_btn = ttk.Button(
+            ctrl, text="Guide: OFF", command=self._toggle_guide, state=tk.DISABLED
+        )
+        self.guide_toggle_btn.pack(side=tk.LEFT, padx=2)
+        self.guide_clear_btn = ttk.Button(
+            ctrl, text="Clear Guide", command=self.clear_guide, state=tk.DISABLED
+        )
+        self.guide_clear_btn.pack(side=tk.LEFT, padx=2)
         self.ruler_btn = ttk.Button(ctrl, text="Ruler: OFF", command=self._toggle_ruler)
         self.ruler_btn.pack(side=tk.LEFT, padx=2)
         ttk.Checkbutton(ctrl, text="Snap", variable=self._ruler_snap).pack(side=tk.LEFT, padx=(0, 4))
@@ -135,12 +154,12 @@ class DefLefViewerApp(tk.Tk):
         self.search_list.bind("<<ListboxSelect>>", self._on_search_select)
 
         # Sidebar tabs
-        tabs = ttk.Notebook(sidebar)
-        tabs.pack(fill=tk.BOTH, expand=True)
+        self.tabs = ttk.Notebook(sidebar)
+        self.tabs.pack(fill=tk.BOTH, expand=True)
 
-        self._build_layers_tab(tabs)
-        self._build_inspector_tab(tabs)
-        self._build_qa_tab(tabs)
+        self._build_layers_tab(self.tabs)
+        self._build_inspector_tab(self.tabs)
+        self._build_qa_tab(self.tabs)
 
         # Status bar
         self.status_var = tk.StringVar(value="Ready")
@@ -203,6 +222,7 @@ class DefLefViewerApp(tk.Tk):
 
     def _build_inspector_tab(self, tabs: ttk.Notebook) -> None:
         frame = ttk.Frame(tabs, padding=4)
+        self._inspector_tab = frame
         tabs.add(frame, text="Inspector")
         btn_row = ttk.Frame(frame)
         btn_row.pack(fill=tk.X, pady=(0, 4))
@@ -349,6 +369,264 @@ class DefLefViewerApp(tk.Tk):
         except Exception as exc:
             messagebox.showerror("Save Error", str(exc))
 
+    # ------------------------- Floorplan Diff & Route Guide -------------------------
+
+    def _on_diff_defs(self) -> None:
+        init_dir = os.path.dirname(self.def_path) if self.def_path else os.getcwd()
+        init_file = os.path.basename(self.def_path) if self.def_path else ""
+        before_path = filedialog.askopenfilename(
+            title="Select Before DEF File",
+            initialdir=init_dir,
+            initialfile=init_file,
+            filetypes=[("DEF files", "*.def *.def.gz *.txt"), ("All files", "*.*")],
+        )
+        if not before_path:
+            return
+
+        after_path = filedialog.askopenfilename(
+            title="Select After DEF File",
+            initialdir=os.path.dirname(before_path) or init_dir,
+            filetypes=[("DEF files", "*.def *.def.gz *.txt"), ("All files", "*.*")],
+        )
+        if not after_path:
+            return
+
+        lef_dir = os.path.dirname(self.lef_paths[0]) if self.lef_paths else init_dir
+        lef_paths = list(
+            filedialog.askopenfilenames(
+                title="Select LEF File(s)",
+                initialdir=lef_dir,
+                filetypes=[("LEF files", "*.lef *.lef.gz *.txt"), ("All files", "*.*")],
+            )
+        )
+        if not lef_paths:
+            if self.lef_paths:
+                lef_paths = list(self.lef_paths)
+            else:
+                return
+
+        try:
+            self.diff_files(before_path, after_path, lef_paths, show_dialog=True)
+        except Exception as exc:
+            messagebox.showerror("Diff Error", str(exc))
+
+    def diff_files(
+        self,
+        before_def_path: str,
+        after_def_path: str,
+        lef_paths: list[str],
+        show_dialog: bool = True,
+    ) -> FloorplanDiff:
+        """Compare two DEF files against the given LEF(s) and show results in Inspector."""
+        before_def = parse_def(before_def_path)
+        after_def = parse_def(after_def_path)
+        if self.macros and list(lef_paths) == list(self.lef_paths):
+            macros = self.macros
+        else:
+            macros = parse_lef_files(lef_paths)
+
+        diff = diff_floorplans(before_def, after_def, macros)
+        detail_text, summary_text = self._format_diff_report(diff, before_def_path, after_def_path)
+        self._set_inspector_text(detail_text)
+        self.tabs.select(self._inspector_tab)
+
+        macro_flips = sum(1 for m in diff.moved_macros if m.orient_changed)
+        pin_flips = sum(1 for p in diff.moved_pins if p.orient_changed)
+        self.status_var.set(
+            f"Diff: {len(diff.moved_macros)} moved macros ({macro_flips} orient flips), "
+            f"{len(diff.moved_pins)} moved pins ({pin_flips} flips), "
+            f"dMacroUtil={diff.macro_utilization_delta_pct:+.2f}%, "
+            f"dStdCellUtil={diff.stdcell_utilization_delta_pct:+.2f}%"
+        )
+        if show_dialog:
+            messagebox.showinfo("Floorplan Diff Summary", summary_text)
+        return diff
+
+    @staticmethod
+    def _format_diff_report(
+        diff: FloorplanDiff,
+        before_path: str,
+        after_path: str,
+    ) -> tuple[str, str]:
+        macro_flips = [m for m in diff.moved_macros if m.orient_changed]
+        pin_flips = [p for p in diff.moved_pins if p.orient_changed]
+        bm = diff.before_metrics
+        am = diff.after_metrics
+
+        summary_lines = [
+            f"Before: {diff.before_design or os.path.basename(before_path)}",
+            f"After:  {diff.after_design or os.path.basename(after_path)}",
+            "",
+            f"Moved Macros:          {len(diff.moved_macros)} (orientation flips: {len(macro_flips)})",
+            f"StdCell Moves:         {diff.stdcell_moved_count}",
+            f"Added / Removed Comps: +{len(diff.added_components)} / -{len(diff.removed_components)}",
+            f"Moved Pins:            {len(diff.moved_pins)} (orientation flips: {len(pin_flips)})",
+            f"Added / Removed Pins:  +{len(diff.added_pins)} / -{len(diff.removed_pins)}",
+            f"Macro Util Delta:      {bm.macro_utilization_pct:.2f}% -> {am.macro_utilization_pct:.2f}% ({diff.macro_utilization_delta_pct:+.2f}%)",
+            f"StdCell Util Delta:    {bm.stdcell_utilization_pct:.2f}% -> {am.stdcell_utilization_pct:.2f}% ({diff.stdcell_utilization_delta_pct:+.2f}%)",
+        ]
+        summary_text = "\n".join(summary_lines)
+
+        lines = [
+            "=== Floorplan Diff ===",
+            f"Before file: {before_path}",
+            f"After file:  {after_path}",
+            "",
+            *summary_lines,
+        ]
+
+        if diff.moved_macros:
+            lines.append("")
+            lines.append(f"--- Moved Macros ({len(diff.moved_macros)}) ---")
+            for m in diff.moved_macros[:100]:
+                dx = f"{m.dx_um:+.3f}" if m.dx_um is not None else "n/a"
+                dy = f"{m.dy_um:+.3f}" if m.dy_um is not None else "n/a"
+                dist = f"{m.dist_um:.3f}" if m.dist_um is not None else "n/a"
+                orient = (
+                    f" orient {m.before_orient}->{m.after_orient} [FLIP]"
+                    if m.orient_changed
+                    else f" orient {m.after_orient}"
+                )
+                lines.append(f"  {m.inst} ({m.cell}): dX={dx} um, dY={dy} um, dist={dist} um{orient}")
+            if len(diff.moved_macros) > 100:
+                lines.append(f"  ... and {len(diff.moved_macros) - 100} more")
+
+        if macro_flips:
+            lines.append("")
+            lines.append(f"--- Macro Orientation Flips ({len(macro_flips)}) ---")
+            for m in macro_flips[:50]:
+                lines.append(f"  {m.inst}: {m.before_orient} -> {m.after_orient}")
+
+        if diff.moved_pins or diff.added_pins or diff.removed_pins:
+            lines.append("")
+            lines.append(
+                f"--- Pin Deltas (moved={len(diff.moved_pins)}, "
+                f"added={len(diff.added_pins)}, removed={len(diff.removed_pins)}) ---"
+            )
+            for p in diff.moved_pins[:100]:
+                dx = f"{p.dx_um:+.3f}" if p.dx_um is not None else "n/a"
+                dy = f"{p.dy_um:+.3f}" if p.dy_um is not None else "n/a"
+                dist = f"{p.dist_um:.3f}" if p.dist_um is not None else "n/a"
+                orient = (
+                    f" orient {p.before_orient}->{p.after_orient} [FLIP]"
+                    if p.orient_changed
+                    else ""
+                )
+                lines.append(f"  {p.name}: dX={dx} um, dY={dy} um, dist={dist} um{orient}")
+            if len(diff.moved_pins) > 100:
+                lines.append(f"  ... and {len(diff.moved_pins) - 100} more")
+            if diff.added_pins:
+                lines.append(f"  Added pins: {', '.join(diff.added_pins[:50])}")
+            if diff.removed_pins:
+                lines.append(f"  Removed pins: {', '.join(diff.removed_pins[:50])}")
+
+        if diff.added_components or diff.removed_components:
+            lines.append("")
+            lines.append("--- Component Additions / Removals ---")
+            if diff.added_components:
+                lines.append(f"  Added ({len(diff.added_components)}): {', '.join(diff.added_components[:50])}")
+            if diff.removed_components:
+                lines.append(
+                    f"  Removed ({len(diff.removed_components)}): {', '.join(diff.removed_components[:50])}"
+                )
+
+        return "\n".join(lines), summary_text
+
+    def _on_load_guide(self) -> None:
+        init_dir = os.path.dirname(self.def_path) if self.def_path else os.getcwd()
+        path = filedialog.askopenfilename(
+            title="Select Route Guide File",
+            initialdir=init_dir,
+            filetypes=[
+                ("Route guide files", "*.guide *.route_guide *.guide.gz *.route_guide.gz *.gz"),
+                ("All files", "*.*"),
+            ],
+        )
+        if not path:
+            return
+        try:
+            self.load_guide(path)
+        except Exception as exc:
+            messagebox.showerror("Route Guide Error", str(exc))
+
+    def load_guide(self, path: str, nx: int = 32, ny: int = 32) -> dict:
+        """Parse a route-guide file and overlay its 2D congestion grid on the canvas."""
+        bounds = None
+        if self.def_data is not None and self.def_data.die_polygon:
+            pts = self.def_data.die_polygon
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            bounds = [min(xs), min(ys), max(xs), max(ys)]
+
+        data = parse_route_guide(path, bounds=bounds, nx=nx, ny=ny)
+        self._guide_data = data
+        self._guide_visible = True
+        self._draw_guide_overlay()
+        self.guide_toggle_btn.config(text="Guide: ON", state=tk.NORMAL)
+        self.guide_clear_btn.config(state=tk.NORMAL)
+        layers_str = ", ".join(data["layers"]) if data["layers"] else "none"
+        self.status_var.set(
+            f"Guide: {os.path.basename(path)} | nets={data['net_count']} "
+            f"rects={data['rect_count']} max={data['max_count']} | layers={layers_str}"
+        )
+        return data
+
+    def _draw_guide_overlay(self) -> None:
+        if self._guide_artist is not None:
+            try:
+                self._guide_artist.remove()
+            except ValueError:
+                pass
+            self._guide_artist = None
+
+        if self._guide_data is None or not self._guide_visible:
+            self.canvas.draw_idle()
+            return
+
+        bounds = self._guide_data.get("bounds")
+        counts = self._guide_data.get("counts")
+        if not bounds or not counts or self._guide_data.get("max_count", 0) <= 0:
+            self.canvas.draw_idle()
+            return
+
+        extent = [bounds[0], bounds[2], bounds[1], bounds[3]]
+        self._guide_artist = self.ax.imshow(
+            counts,
+            origin="lower",
+            extent=extent,
+            aspect="auto",
+            cmap="inferno",
+            alpha=0.45,
+            interpolation="nearest",
+            zorder=6,
+        )
+        self.canvas.draw_idle()
+
+    def _toggle_guide(self) -> None:
+        if self._guide_data is None:
+            return
+        self._guide_visible = not self._guide_visible
+        if self._guide_artist is not None:
+            self._guide_artist.set_visible(self._guide_visible)
+            self.canvas.draw_idle()
+        elif self._guide_visible:
+            self._draw_guide_overlay()
+        self.guide_toggle_btn.config(text=f"Guide: {'ON' if self._guide_visible else 'OFF'}")
+
+    def clear_guide(self) -> None:
+        if self._guide_artist is not None:
+            try:
+                self._guide_artist.remove()
+            except ValueError:
+                pass
+            self._guide_artist = None
+        self._guide_data = None
+        self._guide_visible = False
+        self.guide_toggle_btn.config(text="Guide: OFF", state=tk.DISABLED)
+        self.guide_clear_btn.config(state=tk.DISABLED)
+        self.canvas.draw_idle()
+        self.status_var.set("Route guide overlay cleared.")
+
     # ------------------------- Rendering & Incremental Sync -------------------------
 
     def _full_draw(self, preserve_view: bool = True) -> None:
@@ -374,6 +652,9 @@ class DefLefViewerApp(tk.Tk):
 
         self._ruler_artist = None
         self._ruler_text = None
+        self._guide_artist = None
+        if self._guide_data is not None and self._guide_visible:
+            self._draw_guide_overlay()
         self.canvas.draw_idle()
         self._update_status_summary()
 

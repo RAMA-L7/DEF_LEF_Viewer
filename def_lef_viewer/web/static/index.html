@@ -36,6 +36,11 @@
       <button type="button" id="fitDieBtn" class="btn">Fit Die</button>
       <button type="button" id="resetBtn" class="btn">Reset (R)</button>
       <button type="button" id="diffBtn" class="btn">Diff DEFs</button>
+      <button type="button" id="clearDiffBtn" class="btn hidden">Clear Diff</button>
+      <label class="file-btn guide-upload-btn" title="Upload OpenROAD/ISPD route guide (.guide or .guide.gz)">
+        Guide: <input type="file" id="guideInput" name="guide_file" accept=".guide,.txt,.gz" />
+      </label>
+      <input type="password" id="apiTokenInput" class="api-token-input" placeholder="API Token (opt)" aria-label="Optional API Token" autocomplete="off" />
       <button type="button" id="exportPngBtn" class="btn">Export PNG</button>
       <button type="button" id="quickstartBtn" class="btn">Quickstart Guide</button>
     </div>
@@ -174,6 +179,7 @@ Enable Ruler (with optional Snap) to measure channel distances.</pre>
         <div id="diffResults" class="diff-results hidden"></div>
       </div>
       <div class="modal-footer">
+        <button type="button" id="modalClearDiffBtn" class="btn hidden">Clear Diff</button>
         <button type="button" id="diffDoneBtn" class="btn">Close</button>
       </div>
     </div>

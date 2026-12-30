@@ -24,4 +24,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
       - name: Run pytest
-        run: pytest -v
+        run: pytest -v -m "not slow"
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Docker image
+        run: docker build -t def-lef-viewer:ci .
+      - name: Smoke-test CLI in container
+        run: docker run --rm def-lef-viewer:ci python -m def_lef_viewer.cli --help

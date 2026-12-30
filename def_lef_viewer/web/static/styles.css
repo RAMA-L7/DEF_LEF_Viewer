@@ -77,6 +77,24 @@ select, input[type="text"] {
   border-color: #334155;
 }
 
+.api-token-input {
+  background: #1e293b;
+  color: #f8fafc;
+  border: 1px solid #334155;
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 12px;
+  width: 124px;
+}
+
+.api-token-input::placeholder {
+  color: #94a3b8;
+}
+
+.guide-upload-btn input[type="file"] {
+  max-width: 145px;
+}
+
 .btn {
   padding: 5px 10px;
   border-radius: 6px;
@@ -597,6 +615,7 @@ select, input[type="text"] {
 .modal-footer {
   display: flex;
   justify-content: flex-end;
+  gap: 8px;
   padding: 10px 16px;
   background: #f8fafc;
   border-top: 1px solid #e2e8f0;

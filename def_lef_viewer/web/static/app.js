@@ -13,6 +13,10 @@
   const fitDieBtn = document.getElementById("fitDieBtn");
   const resetBtn = document.getElementById("resetBtn");
   const diffBtn = document.getElementById("diffBtn");
+  const clearDiffBtn = document.getElementById("clearDiffBtn");
+  const modalClearDiffBtn = document.getElementById("modalClearDiffBtn");
+  const guideInput = document.getElementById("guideInput");
+  const apiTokenInput = document.getElementById("apiTokenInput");
   const diffModal = document.getElementById("diffModal");
   const closeDiffBtn = document.getElementById("closeDiffBtn");
   const diffDoneBtn = document.getElementById("diffDoneBtn");
@@ -48,6 +52,8 @@
   const loadingLabel = document.getElementById("loadingLabel");
 
   let data = null;
+  let guideOverlay = null;
+  let diffOverlay = null;
   let view = { x0: 0, y0: 0, x1: 1000, y1: 1000 };
   let selectedName = null;
   let searchQuery = "";
@@ -368,6 +374,7 @@
     regions: true,
     blockages: true,
     density_heatmap: false,
+    congestion_guide: true,
     tracks: false,
     specialnets: true,
     routed_nets: true,
@@ -395,6 +402,7 @@
     ["regions", "Regions / Voltage Areas"],
     ["blockages", "Blockages"],
     ["density_heatmap", "Density Heatmap"],
+    ["congestion_guide", "Congestion Guide"],
     ["tracks", "Routing Tracks"],
     ["specialnets", "SpecialNets (PDN)"],
     ["routed_nets", "Routed Signal Wires"],
@@ -439,6 +447,47 @@
       if (e.target === quickstartModal) closeQuickstart();
     });
   }
+
+  // Optional API Token (persisted in sessionStorage)
+  const API_TOKEN_STORAGE_KEY = "def_lef_api_token";
+  if (apiTokenInput) {
+    try {
+      const savedToken = sessionStorage.getItem(API_TOKEN_STORAGE_KEY);
+      if (savedToken) apiTokenInput.value = savedToken;
+    } catch (_err) {
+      // Ignore storage access errors
+    }
+    apiTokenInput.addEventListener("input", () => {
+      try {
+        const val = apiTokenInput.value.trim();
+        if (val) sessionStorage.setItem(API_TOKEN_STORAGE_KEY, val);
+        else sessionStorage.removeItem(API_TOKEN_STORAGE_KEY);
+      } catch (_err) {
+        // Ignore storage access errors
+      }
+    });
+  }
+
+  function authHeaders() {
+    const token = apiTokenInput ? apiTokenInput.value.trim() : "";
+    return token ? { "X-API-Token": token } : {};
+  }
+
+  function syncClearDiffButtons() {
+    const hasDiff = Boolean(diffOverlay && diffOverlay.length);
+    if (clearDiffBtn) clearDiffBtn.classList.toggle("hidden", !hasDiff);
+    if (modalClearDiffBtn) modalClearDiffBtn.classList.toggle("hidden", !hasDiff);
+  }
+
+  function clearDiffOverlay() {
+    diffOverlay = null;
+    syncClearDiffButtons();
+    render();
+    statusBar.textContent = "Cleared floorplan diff overlay.";
+  }
+
+  if (clearDiffBtn) clearDiffBtn.addEventListener("click", clearDiffOverlay);
+  if (modalClearDiffBtn) modalClearDiffBtn.addEventListener("click", clearDiffOverlay);
 
   // Diff DEFs modal
   function openDiffModal() {
@@ -558,12 +607,43 @@
       for (const f of diffLefInput.files) fd.append("lef_files", f);
 
       try {
-        const res = await fetch("/api/diff", { method: "POST", body: fd });
+        const res = await fetch("/api/diff", { method: "POST", headers: authHeaders(), body: fd });
         const payload = await res.json();
         if (!res.ok || payload.error) {
           throw new Error(payload.error || `Diff failed (HTTP ${res.status})`);
         }
         renderDiffResults(payload);
+        const movedList = Array.isArray(payload.moved_macros)
+          ? payload.moved_macros
+          : (Array.isArray(payload.moved) ? payload.moved : []);
+        const u = (data && data.units) || 1;
+        diffOverlay = movedList
+          .map((item) => {
+            const bx = item.before_x !== undefined && item.before_x !== null
+              ? Number(item.before_x)
+              : (item.before_x_um !== undefined && item.before_x_um !== null ? Number(item.before_x_um) * u : null);
+            const by = item.before_y !== undefined && item.before_y !== null
+              ? Number(item.before_y)
+              : (item.before_y_um !== undefined && item.before_y_um !== null ? Number(item.before_y_um) * u : null);
+            const ax = item.after_x !== undefined && item.after_x !== null
+              ? Number(item.after_x)
+              : (item.after_x_um !== undefined && item.after_x_um !== null ? Number(item.after_x_um) * u : null);
+            const ay = item.after_y !== undefined && item.after_y !== null
+              ? Number(item.after_y)
+              : (item.after_y_um !== undefined && item.after_y_um !== null ? Number(item.after_y_um) * u : null);
+            if (bx === null || by === null || ax === null || ay === null) return null;
+            if (!Number.isFinite(bx) || !Number.isFinite(by) || !Number.isFinite(ax) || !Number.isFinite(ay)) return null;
+            return {
+              inst: item.inst || item.name || "",
+              before_x: bx,
+              before_y: by,
+              after_x: ax,
+              after_y: ay,
+            };
+          })
+          .filter(Boolean);
+        syncClearDiffButtons();
+        render();
         if (diffStatus) diffStatus.textContent = "Done";
       } catch (err) {
         if (diffError) {
@@ -786,6 +866,123 @@
     return `rgba(${r},${g},${b},${alpha})`;
   }
 
+  function guideHeatmapColor(t) {
+    // Translucent cyan -> violet -> magenta ramp for routing congestion guide
+    const c = Math.max(0, Math.min(1, t));
+    let r = 0, g = 0, b = 0;
+    if (c < 0.5) {
+      const k = c / 0.5;
+      r = Math.round(6 + (139 - 6) * k);
+      g = Math.round(182 + (92 - 182) * k);
+      b = Math.round(212 + (246 - 212) * k);
+    } else {
+      const k = (c - 0.5) / 0.5;
+      r = Math.round(139 + (192 - 139) * k);
+      g = Math.round(92 + (38 - 92) * k);
+      b = Math.round(246 + (211 - 246) * k);
+    }
+    const alpha = (0.14 + 0.52 * c).toFixed(3);
+    return `rgba(${r},${g},${b},${alpha})`;
+  }
+
+  function drawCongestionGuide() {
+    if (!guideOverlay || !guideOverlay.counts || !guideOverlay.nx || !guideOverlay.ny || !guideOverlay.max_count) return;
+    const { nx, ny, counts, max_count } = guideOverlay;
+    let bx0, by0, bx1, by1;
+    if (Array.isArray(guideOverlay.bounds) && guideOverlay.bounds.length === 4) {
+      [bx0, by0, bx1, by1] = guideOverlay.bounds;
+    } else if (guideOverlay.bounds && typeof guideOverlay.bounds === "object") {
+      bx0 = guideOverlay.bounds.x0;
+      by0 = guideOverlay.bounds.y0;
+      bx1 = guideOverlay.bounds.x1;
+      by1 = guideOverlay.bounds.y1;
+    } else if (data && data.die_bounds) {
+      bx0 = data.die_bounds.x0;
+      by0 = data.die_bounds.y0;
+      bx1 = data.die_bounds.x1;
+      by1 = data.die_bounds.y1;
+    } else {
+      return;
+    }
+    const cellW = (bx1 - bx0) / nx;
+    const cellH = (by1 - by0) / ny;
+    if (cellW <= 0 || cellH <= 0) return;
+
+    const is2D = Array.isArray(counts[0]);
+    for (let iy = 0; iy < ny; iy++) {
+      const y0 = by0 + iy * cellH;
+      const y1 = y0 + cellH;
+      for (let ix = 0; ix < nx; ix++) {
+        const val = is2D ? counts[iy][ix] : counts[iy * nx + ix];
+        if (!val) continue;
+        const x0 = bx0 + ix * cellW;
+        const x1 = x0 + cellW;
+        drawRect({ x0, y0, x1, y1 }, guideHeatmapColor(val / max_count), null);
+      }
+    }
+  }
+
+  function drawDiffOverlay(dpr) {
+    if (!diffOverlay || !diffOverlay.length) return;
+    const markerSize = Math.max(8 * dpr, 8);
+    const arrowLen = 9 * dpr;
+    ctx.save();
+    diffOverlay.forEach((mv) => {
+      const pBefore = worldToScreen(mv.before_x, mv.before_y);
+      const pAfter = worldToScreen(mv.after_x, mv.after_y);
+      const dx = pAfter.x - pBefore.x;
+      const dy = pAfter.y - pBefore.y;
+
+      // Dashed ghost box/marker at before-state position
+      let bw = markerSize;
+      let bh = markerSize;
+      const matched = data && data.components ? data.components.find((c) => c.inst === mv.inst) : null;
+      if (matched && matched.bbox) {
+        const scale = getScale();
+        bw = Math.max(markerSize, (matched.bbox.x1 - matched.bbox.x0) * scale);
+        bh = Math.max(markerSize, (matched.bbox.y1 - matched.bbox.y0) * scale);
+        ctx.save();
+        ctx.setLineDash([5 * dpr, 3 * dpr]);
+        ctx.fillStyle = "rgba(217, 70, 239, 0.14)";
+        ctx.strokeStyle = "#a21caf";
+        ctx.lineWidth = 1.6 * dpr;
+        ctx.fillRect(pBefore.x, pBefore.y - bh, bw, bh);
+        ctx.strokeRect(pBefore.x, pBefore.y - bh, bw, bh);
+        ctx.restore();
+      } else {
+        ctx.save();
+        ctx.setLineDash([4 * dpr, 3 * dpr]);
+        ctx.fillStyle = "rgba(217, 70, 239, 0.22)";
+        ctx.strokeStyle = "#a21caf";
+        ctx.lineWidth = 1.6 * dpr;
+        ctx.fillRect(pBefore.x - markerSize * 0.5, pBefore.y - markerSize * 0.5, markerSize, markerSize);
+        ctx.strokeRect(pBefore.x - markerSize * 0.5, pBefore.y - markerSize * 0.5, markerSize, markerSize);
+        ctx.restore();
+      }
+
+      // Directional arrow from before to after
+      const dist = Math.hypot(dx, dy);
+      if (dist > 2 * dpr) {
+        const angle = Math.atan2(dy, dx);
+        ctx.strokeStyle = "#db2777";
+        ctx.fillStyle = "#db2777";
+        ctx.lineWidth = 2 * dpr;
+        ctx.beginPath();
+        ctx.moveTo(pBefore.x, pBefore.y);
+        ctx.lineTo(pAfter.x, pAfter.y);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(pAfter.x, pAfter.y);
+        ctx.lineTo(pAfter.x - arrowLen * Math.cos(angle - Math.PI / 6), pAfter.y - arrowLen * Math.sin(angle - Math.PI / 6));
+        ctx.lineTo(pAfter.x - arrowLen * Math.cos(angle + Math.PI / 6), pAfter.y - arrowLen * Math.sin(angle + Math.PI / 6));
+        ctx.closePath();
+        ctx.fill();
+      }
+    });
+    ctx.restore();
+  }
+
   function drawDensityHeatmap() {
     const dg = data.density_grid;
     if (!dg || !dg.nx || !dg.ny || !dg.bounds || !dg.counts || !dg.max_count) return;
@@ -897,9 +1094,12 @@
       });
     }
 
-    // 4. Density Heatmap
+    // 4. Density Heatmap & Congestion Guide
     if (visibility.density_heatmap) {
       drawDensityHeatmap();
+    }
+    if (visibility.congestion_guide && guideOverlay) {
+      drawCongestionGuide();
     }
 
     // 5. Routing Tracks
@@ -1137,7 +1337,12 @@
       ctx.restore();
     }
 
-    // 14. Ruler overlay
+    // 14. Diff overlay (ghost boxes + movement arrows)
+    if (diffOverlay && diffOverlay.length) {
+      drawDiffOverlay(dpr);
+    }
+
+    // 15. Ruler overlay
     if (rulerP1 && rulerP2) {
       const a = worldToScreen(rulerP1[0], rulerP1[1]);
       const b = worldToScreen(rulerP2[0], rulerP2[1]);
@@ -1411,6 +1616,7 @@
     try {
       const res = await fetch(`/api/analyze?job_id=${encodeURIComponent(jobId)}`, {
         method: "POST",
+        headers: authHeaders(),
         body: fd,
       });
       const payload = await res.json();
@@ -1425,6 +1631,37 @@
       stopPolling();
     }
   });
+
+  if (guideInput) {
+    guideInput.addEventListener("change", async () => {
+      if (!guideInput.files || !guideInput.files.length) return;
+      const fd = new FormData();
+      fd.append("guide_file", guideInput.files[0]);
+      statusBar.textContent = "Uploading and parsing route guide...";
+      setLoading(true, "Parsing route guide...");
+      try {
+        const res = await fetch("/api/guide", {
+          method: "POST",
+          headers: authHeaders(),
+          body: fd,
+        });
+        const payload = await res.json();
+        if (!res.ok || payload.error) {
+          throw new Error(payload.error || `Guide upload failed (HTTP ${res.status})`);
+        }
+        guideOverlay = payload;
+        visibility.congestion_guide = true;
+        showError("");
+        render();
+        statusBar.textContent = `Route guide loaded: ${payload.net_count || 0} nets, ${payload.rect_count || 0} rects, max congestion=${payload.max_count || 0}`;
+      } catch (err) {
+        showError(String(err.message || err));
+      } finally {
+        setLoading(false);
+        guideInput.value = "";
+      }
+    });
+  }
 
   async function loadSample(name) {
     if (!name) return;

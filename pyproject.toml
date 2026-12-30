@@ -29,3 +29,6 @@ include = ["def_lef_viewer*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "slow: optional large-scale benchmark tests",
+]
