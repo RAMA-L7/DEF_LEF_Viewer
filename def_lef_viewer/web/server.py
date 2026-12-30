@@ -508,10 +508,13 @@ class FloorplanRequestHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
-        if parsed.path in ("/", "/index.html"):
+        if parsed.path == "/":
+            self._send_file(STATIC_DIR / "landing.html")
+            return
+        if parsed.path in ("/app", "/viewer", "/index.html"):
             self._send_file(STATIC_DIR / "index.html")
             return
-        if parsed.path in ("/styles.css", "/app.js"):
+        if parsed.path in ("/styles.css", "/app.js", "/landing.css"):
             self._send_file(STATIC_DIR / parsed.path.lstrip("/"))
             return
         if parsed.path == "/api/health":
