@@ -192,6 +192,65 @@ class NetConnection:
     pin: str
 
 
+@dataclass(frozen=True)
+class TrackGrid:
+    """DEF TRACKS definition for routing grid visualization."""
+
+    direction: str  # X | Y
+    start: int
+    num_tracks: int
+    step: int
+    layers: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class GCellGrid:
+    """DEF GCELLGRID definition for global routing congestion bins."""
+
+    direction: str  # X | Y
+    start: int
+    num_cells: int
+    step: int
+
+
+@dataclass(frozen=True)
+class ViaDef:
+    """DEF VIAS definition mapping via name to layer rectangles (DBU)."""
+
+    name: str
+    layers: tuple[LayerRect, ...] = ()
+
+
+@dataclass(frozen=True)
+class LefLayerInfo:
+    """LEF tech LAYER metadata for routing direction, pitch, and width."""
+
+    name: str
+    layer_type: str = "ROUTING"  # ROUTING | CUT | MASTERSLICE | OVERLAP
+    direction: Optional[str] = None  # HORIZONTAL | VERTICAL
+    pitch_um: Optional[float] = None
+    width_um: Optional[float] = None
+
+
+@dataclass(frozen=True)
+class SiteDef:
+    """LEF SITE definition for placement rows."""
+
+    name: str
+    site_class: str = "CORE"
+    width_um: float = 0.0
+    height_um: float = 0.0
+
+
+@dataclass
+class LefLibrary:
+    """Combined LEF library containing macros, sites, and tech layer metadata."""
+
+    macros: dict[str, MacroDef] = field(default_factory=dict)
+    sites: dict[str, SiteDef] = field(default_factory=dict)
+    layers: dict[str, LefLayerInfo] = field(default_factory=dict)
+
+
 @dataclass
 class Net:
     """DEF signal or special net."""
@@ -201,6 +260,7 @@ class Net:
     is_special: bool = False
     use: Optional[str] = None
     shapes: list[LayerRect] = field(default_factory=list)
+    vias: list[tuple[str, int, int]] = field(default_factory=list)  # (via_name, x, y)
 
 
 @dataclass
@@ -214,6 +274,10 @@ class DefData:
     components: list[Component] = field(default_factory=list)
     pins: list[Pin] = field(default_factory=list)
     rows: list[Row] = field(default_factory=list)
+    tracks: list[TrackGrid] = field(default_factory=list)
+    gcell_grids: list[GCellGrid] = field(default_factory=list)
+    vias: dict[str, ViaDef] = field(default_factory=dict)
+    ndr_names: list[str] = field(default_factory=list)
     blockages: list[Blockage] = field(default_factory=list)
     regions: list[Region] = field(default_factory=list)
     groups: list[Group] = field(default_factory=list)

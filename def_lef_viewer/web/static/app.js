@@ -1,4 +1,5 @@
 (() => {
+  const glCanvas = document.getElementById("glCanvas");
   const canvas = document.getElementById("floorplanCanvas");
   const ctx = canvas.getContext("2d");
 
@@ -12,6 +13,10 @@
   const fitDieBtn = document.getElementById("fitDieBtn");
   const resetBtn = document.getElementById("resetBtn");
   const exportPngBtn = document.getElementById("exportPngBtn");
+  const quickstartBtn = document.getElementById("quickstartBtn");
+  const quickstartModal = document.getElementById("quickstartModal");
+  const closeQuickstartBtn = document.getElementById("closeQuickstartBtn");
+  const quickstartDoneBtn = document.getElementById("quickstartDoneBtn");
 
   const searchInput = document.getElementById("searchInput");
   const searchBtn = document.getElementById("searchBtn");
@@ -31,10 +36,289 @@
   let view = { x0: 0, y0: 0, x1: 1000, y1: 1000 };
   let selectedName = null;
   let searchQuery = "";
+  let qaSeverityFilter = "ALL";
   let rulerMode = false;
   let rulerP1 = null;
   let rulerP2 = null;
   let panState = { active: false, moved: false, startX: 0, startY: 0, startView: null };
+  let sceneRequestSeq = 0;
+
+  // WebGL2 instanced renderer state
+  let gl = null;
+  let glReady = false;
+  let glHasData = false;
+  let glProgram = null;
+  let glVao = null;
+  let glInstanceBuffer = null;
+  let glInstanceCount = 0;
+  let glUniforms = {};
+
+  function useWebGL() {
+    return glReady && glHasData;
+  }
+
+  function rendererModeLabel() {
+    return useWebGL() ? "WebGL2" : "Canvas2D";
+  }
+
+  function compileShader(type, source) {
+    const shader = gl.createShader(type);
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      const info = gl.getShaderInfoLog(shader);
+      gl.deleteShader(shader);
+      throw new Error(`Shader compile error: ${info}`);
+    }
+    return shader;
+  }
+
+  function initWebGL2() {
+    if (!glCanvas) return;
+    try {
+      gl = glCanvas.getContext("webgl2", {
+        antialias: true,
+        preserveDrawingBuffer: true,
+        alpha: false,
+      });
+      if (!gl) return;
+
+      const vsSource = `#version 300 es
+        layout(location = 0) in vec2 a_corner;
+        layout(location = 1) in vec4 a_rect;
+        layout(location = 2) in vec4 a_meta;
+
+        uniform vec2 u_center;
+        uniform float u_scale;
+        uniform vec2 u_resolution;
+        uniform float u_showPlaced;
+        uniform float u_showFixed;
+        uniform float u_showUnplaced;
+        uniform float u_showStdcells;
+
+        out vec2 v_uv;
+        out vec2 v_sizePx;
+        flat out float v_status;
+        flat out float v_isStd;
+
+        void main() {
+          float status = a_meta.x;
+          float isStd = a_meta.w;
+          bool show = false;
+          if (status > 2.5 && status < 3.5) {
+            show = (u_showUnplaced > 0.5);
+          } else if (isStd > 0.5 || status > 3.5) {
+            show = (u_showStdcells > 0.5);
+          } else if (status > 0.5 && status < 1.5) {
+            show = (u_showFixed > 0.5);
+          } else {
+            show = (u_showPlaced > 0.5);
+          }
+
+          if (!show) {
+            gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+            v_uv = vec2(0.0);
+            v_sizePx = vec2(0.0);
+            v_status = status;
+            v_isStd = isStd;
+            return;
+          }
+
+          vec2 rectCenter = (a_rect.xy + a_rect.zw) * 0.5;
+          vec2 halfSize = (a_rect.zw - a_rect.xy) * 0.5;
+          vec2 sizePx = (a_rect.zw - a_rect.xy) * u_scale;
+          vec2 clampedHalfWorld = max(halfSize, vec2(0.5) / max(u_scale, 1e-9));
+          vec2 worldPos = rectCenter + (a_corner * 2.0 - 1.0) * clampedHalfWorld;
+          vec2 ndc = ((worldPos - u_center) * u_scale) / max(u_resolution * 0.5, vec2(1.0));
+          gl_Position = vec4(ndc, 0.0, 1.0);
+
+          v_uv = a_corner;
+          v_sizePx = max(sizePx, vec2(1.0));
+          v_status = status;
+          v_isStd = isStd;
+        }
+      `;
+
+      const fsSource = `#version 300 es
+        precision highp float;
+
+        in vec2 v_uv;
+        in vec2 v_sizePx;
+        flat in float v_status;
+        flat in float v_isStd;
+
+        out vec4 fragColor;
+
+        void main() {
+          vec4 fillCol;
+          vec4 borderCol;
+          bool dashed = false;
+
+          if (v_status > 2.5 && v_status < 3.5) {
+            // UNPLACED: translucent red fill + darker red dashed border
+            fillCol = vec4(0.839, 0.153, 0.157, 0.35);
+            borderCol = vec4(0.706, 0.110, 0.114, 0.95);
+            dashed = true;
+          } else if (v_isStd > 0.5 || v_status > 3.5) {
+            // STDCELL: soft emerald fill + subtle border
+            fillCol = vec4(0.525, 0.937, 0.675, 0.45);
+            borderCol = vec4(0.133, 0.773, 0.369, 0.80);
+          } else if (v_status > 0.5 && v_status < 1.5) {
+            // FIXED: translucent blue fill + darker blue border
+            fillCol = vec4(0.122, 0.467, 0.706, 0.55);
+            borderCol = vec4(0.078, 0.314, 0.510, 0.95);
+          } else if (v_status > 1.5 && v_status < 2.5) {
+            // COVER: translucent cyan fill + darker cyan border
+            fillCol = vec4(0.090, 0.745, 0.812, 0.55);
+            borderCol = vec4(0.043, 0.525, 0.584, 0.95);
+          } else {
+            // PLACED: translucent green fill + darker green border
+            fillCol = vec4(0.173, 0.627, 0.173, 0.55);
+            borderCol = vec4(0.118, 0.451, 0.118, 0.95);
+          }
+
+          vec2 px = v_uv * v_sizePx;
+          float distEdge = min(min(px.x, v_sizePx.x - px.x), min(px.y, v_sizePx.y - px.y));
+          float borderWidth = (v_isStd > 0.5 || v_status > 3.5) ? 0.9 : 1.3;
+
+          if (min(v_sizePx.x, v_sizePx.y) > 2.5 && distEdge < borderWidth) {
+            if (dashed && mod(px.x + px.y, 10.0) > 6.0) {
+              fragColor = fillCol;
+            } else {
+              fragColor = borderCol;
+            }
+          } else {
+            fragColor = fillCol;
+          }
+        }
+      `;
+
+      const vs = compileShader(gl.VERTEX_SHADER, vsSource);
+      const fs = compileShader(gl.FRAGMENT_SHADER, fsSource);
+      glProgram = gl.createProgram();
+      gl.attachShader(glProgram, vs);
+      gl.attachShader(glProgram, fs);
+      gl.linkProgram(glProgram);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!gl.getProgramParameter(glProgram, gl.LINK_STATUS)) {
+        throw new Error(`Program link error: ${gl.getProgramInfoLog(glProgram)}`);
+      }
+
+      glUniforms = {
+        u_center: gl.getUniformLocation(glProgram, "u_center"),
+        u_scale: gl.getUniformLocation(glProgram, "u_scale"),
+        u_resolution: gl.getUniformLocation(glProgram, "u_resolution"),
+        u_showPlaced: gl.getUniformLocation(glProgram, "u_showPlaced"),
+        u_showFixed: gl.getUniformLocation(glProgram, "u_showFixed"),
+        u_showUnplaced: gl.getUniformLocation(glProgram, "u_showUnplaced"),
+        u_showStdcells: gl.getUniformLocation(glProgram, "u_showStdcells"),
+      };
+
+      glVao = gl.createVertexArray();
+      gl.bindVertexArray(glVao);
+
+      const quadVerts = new Float32Array([
+        0, 0,
+        1, 0,
+        1, 1,
+        0, 0,
+        1, 1,
+        0, 1,
+      ]);
+      const quadBuf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, quadVerts, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      gl.vertexAttribDivisor(0, 0);
+
+      glInstanceBuffer = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, glInstanceBuffer);
+      const stride = 8 * 4; // 8 float32 per component
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribPointer(1, 4, gl.FLOAT, false, stride, 0);
+      gl.vertexAttribDivisor(1, 1);
+
+      gl.enableVertexAttribArray(2);
+      gl.vertexAttribPointer(2, 4, gl.FLOAT, false, stride, 16);
+      gl.vertexAttribDivisor(2, 1);
+
+      gl.bindVertexArray(null);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.clearColor(1.0, 1.0, 1.0, 1.0);
+      glReady = true;
+    } catch (err) {
+      console.warn("WebGL2 unavailable, falling back to Canvas2D:", err);
+      gl = null;
+      glReady = false;
+    }
+  }
+
+  function clearGLCanvas() {
+    if (!gl || !glReady) return;
+    gl.viewport(0, 0, glCanvas.width, glCanvas.height);
+    gl.clearColor(1.0, 1.0, 1.0, 1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+
+  function renderWebGL() {
+    if (!useWebGL()) {
+      clearGLCanvas();
+      return;
+    }
+    gl.viewport(0, 0, glCanvas.width, glCanvas.height);
+    gl.clearColor(1.0, 1.0, 1.0, 1.0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (glInstanceCount <= 0) return;
+
+    const scale = getScale();
+    const cx = (view.x0 + view.x1) * 0.5;
+    const cy = (view.y0 + view.y1) * 0.5;
+
+    gl.useProgram(glProgram);
+    gl.uniform2f(glUniforms.u_center, cx, cy);
+    gl.uniform1f(glUniforms.u_scale, scale);
+    gl.uniform2f(glUniforms.u_resolution, glCanvas.width, glCanvas.height);
+    gl.uniform1f(glUniforms.u_showPlaced, visibility.placed ? 1.0 : 0.0);
+    gl.uniform1f(glUniforms.u_showFixed, visibility.fixed ? 1.0 : 0.0);
+    gl.uniform1f(glUniforms.u_showUnplaced, visibility.unplaced ? 1.0 : 0.0);
+    gl.uniform1f(glUniforms.u_showStdcells, visibility.stdcells ? 1.0 : 0.0);
+
+    gl.bindVertexArray(glVao);
+    gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, glInstanceCount);
+    gl.bindVertexArray(null);
+  }
+
+  async function loadSceneBinary(binaryUrl, reqSeq, fallbackCount) {
+    if (!glReady || !binaryUrl) return;
+    try {
+      const res = await fetch(binaryUrl);
+      if (!res.ok) throw new Error(`Binary fetch failed: HTTP ${res.status}`);
+      const buf = await res.arrayBuffer();
+      if (reqSeq !== sceneRequestSeq) return;
+      const floats = new Float32Array(buf);
+      const count = Math.floor(floats.length / 8);
+      if (count < 0) return;
+      gl.bindBuffer(gl.ARRAY_BUFFER, glInstanceBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, floats, gl.STATIC_DRAW);
+      glInstanceCount = count;
+      glHasData = true;
+      render();
+      if (data && data.report) {
+        const m = data.report.metrics;
+        const shownCount = data.component_count || fallbackCount || count;
+        statusBar.textContent = `[${rendererModeLabel()}] Design: ${data.design} | 1um=${data.units} DBU | Macros=${m.macro_count} | Instances=${shownCount} | Pins=${m.total_pins} | Errors=${data.report.summary.errors} Warnings=${data.report.summary.warnings}`;
+      }
+    } catch (err) {
+      if (reqSeq !== sceneRequestSeq) return;
+      console.warn("Binary scene load failed, using Canvas2D fallback:", err);
+      glHasData = false;
+      glInstanceCount = 0;
+      render();
+    }
+  }
 
   const visibility = {
     die: true,
@@ -53,7 +337,10 @@
     rows: true,
     regions: true,
     blockages: true,
+    density_heatmap: false,
+    tracks: false,
     specialnets: true,
+    routed_nets: true,
     flightlines: false,
     qa_issues: true,
     labels: true,
@@ -77,7 +364,10 @@
     ["rows", "Standard Cell Rows"],
     ["regions", "Regions / Voltage Areas"],
     ["blockages", "Blockages"],
+    ["density_heatmap", "Density Heatmap"],
+    ["tracks", "Routing Tracks"],
     ["specialnets", "SpecialNets (PDN)"],
+    ["routed_nets", "Routed Signal Wires"],
     ["flightlines", "Net Flightlines"],
     ["qa_issues", "QA Issue Highlights"],
     ["labels", "LOD Labels"],
@@ -93,6 +383,33 @@
     });
   });
 
+  // QA severity filter buttons
+  document.querySelectorAll(".filter-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".filter-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      qaSeverityFilter = btn.dataset.severity || "ALL";
+      renderIssuesList();
+      render();
+    });
+  });
+
+  // Quickstart modal
+  function openQuickstart() {
+    if (quickstartModal) quickstartModal.classList.remove("hidden");
+  }
+  function closeQuickstart() {
+    if (quickstartModal) quickstartModal.classList.add("hidden");
+  }
+  if (quickstartBtn) quickstartBtn.addEventListener("click", openQuickstart);
+  if (closeQuickstartBtn) closeQuickstartBtn.addEventListener("click", closeQuickstart);
+  if (quickstartDoneBtn) quickstartDoneBtn.addEventListener("click", closeQuickstart);
+  if (quickstartModal) {
+    quickstartModal.addEventListener("click", (e) => {
+      if (e.target === quickstartModal) closeQuickstart();
+    });
+  }
+
   function showError(msg) {
     if (!msg) {
       errorBanner.classList.add("hidden");
@@ -106,8 +423,14 @@
   function resizeCanvas() {
     const rect = canvas.parentElement.getBoundingClientRect();
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.max(1, Math.floor(rect.width * dpr));
-    canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+    const w = Math.max(1, Math.floor(rect.width * dpr));
+    const h = Math.max(1, Math.floor(rect.height * dpr));
+    canvas.width = w;
+    canvas.height = h;
+    if (glCanvas) {
+      glCanvas.width = w;
+      glCanvas.height = h;
+    }
     render();
   }
 
@@ -212,12 +535,111 @@
     ctx.restore();
   }
 
+  function heatmapColor(t) {
+    // Smooth blue -> green -> yellow -> red ramp with alpha
+    const c = Math.max(0, Math.min(1, t));
+    let r = 0, g = 0, b = 0;
+    if (c < 0.33) {
+      const k = c / 0.33;
+      r = Math.round(30 + (34 - 30) * k);
+      g = Math.round(90 + (197 - 90) * k);
+      b = Math.round(235 + (94 - 235) * k);
+    } else if (c < 0.66) {
+      const k = (c - 0.33) / 0.33;
+      r = Math.round(34 + (250 - 34) * k);
+      g = Math.round(197 + (204 - 197) * k);
+      b = Math.round(94 + (21 - 94) * k);
+    } else {
+      const k = (c - 0.66) / 0.34;
+      r = Math.round(250 + (239 - 250) * k);
+      g = Math.round(204 + (68 - 204) * k);
+      b = Math.round(21 + (68 - 21) * k);
+    }
+    const alpha = (0.14 + 0.56 * c).toFixed(3);
+    return `rgba(${r},${g},${b},${alpha})`;
+  }
+
+  function drawDensityHeatmap() {
+    const dg = data.density_grid;
+    if (!dg || !dg.nx || !dg.ny || !dg.bounds || !dg.counts || !dg.max_count) return;
+    const { nx, ny, bounds, counts, max_count } = dg;
+    const cellW = (bounds.x1 - bounds.x0) / nx;
+    const cellH = (bounds.y1 - bounds.y0) / ny;
+    for (let iy = 0; iy < ny; iy++) {
+      const y0 = bounds.y0 + iy * cellH;
+      const y1 = y0 + cellH;
+      for (let ix = 0; ix < nx; ix++) {
+        const val = counts[iy * nx + ix];
+        if (!val) continue;
+        const x0 = bounds.x0 + ix * cellW;
+        const x1 = x0 + cellW;
+        drawRect({ x0, y0, x1, y1 }, heatmapColor(val / max_count), null);
+      }
+    }
+  }
+
+  function drawTracks(dpr) {
+    if (!data.tracks || !data.tracks.length) return;
+    ctx.save();
+    ctx.lineWidth = 0.75 * dpr;
+    ctx.setLineDash([4 * dpr, 4 * dpr]);
+    data.tracks.forEach((tr) => {
+      const layers = tr.layers || [];
+      const visibleLayers = layers.filter((l) => !visibility.hidden_metals.has(l));
+      if (layers.length > 0 && visibleLayers.length === 0) return;
+      const col = (visibleLayers.length && data.layer_colors[visibleLayers[0]]) || "#64748b";
+      const p0 = worldToScreen(tr.x0, tr.y0);
+      const p1 = worldToScreen(tr.x1, tr.y1);
+      ctx.strokeStyle = col + "66";
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(p1.x, p1.y);
+      ctx.stroke();
+    });
+    ctx.restore();
+  }
+
+  function drawRoutedNets(dpr) {
+    if (!data.routed_nets || !data.routed_nets.length) return;
+    data.routed_nets.forEach((rn) => {
+      if (rn.layer && visibility.hidden_metals.has(rn.layer)) return;
+      const col = (rn.layer && data.layer_colors[rn.layer]) || "#0284c7";
+      drawRect(rn.rect, col + "bb", col, 0.5 * dpr);
+    });
+  }
+
+  function drawPin1Tick(c, dpr) {
+    const b = c.bbox;
+    const [ox, oy] = c.pin1_corner;
+    const tick = Math.min(b.x1 - b.x0, b.y1 - b.y0) * 0.14;
+    const dx = Math.abs(ox - b.x0) < 1e-3 ? tick : -tick;
+    const dy = Math.abs(oy - b.y0) < 1e-3 ? tick : -tick;
+    const pA = worldToScreen(ox + dx, oy);
+    const pB = worldToScreen(ox, oy + dy);
+    ctx.save();
+    ctx.strokeStyle = "#0f172a";
+    ctx.lineWidth = 1.5 * dpr;
+    ctx.beginPath();
+    ctx.moveTo(pA.x, pA.y);
+    ctx.lineTo(pB.x, pB.y);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function render() {
     if (!ctx) return;
     const dpr = window.devicePixelRatio || 1;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const glActive = useWebGL();
+
+    if (glActive && data) {
+      renderWebGL();
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+    } else {
+      clearGLCanvas();
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
 
     if (!data) return;
 
@@ -248,7 +670,17 @@
       });
     }
 
-    // 4. SpecialNets
+    // 4. Density Heatmap
+    if (visibility.density_heatmap) {
+      drawDensityHeatmap();
+    }
+
+    // 5. Routing Tracks
+    if (visibility.tracks) {
+      drawTracks(dpr);
+    }
+
+    // 6. SpecialNets (PDN)
     if (visibility.specialnets) {
       data.specialnets.forEach((sn) => {
         if (visibility.hidden_metals.has(sn.layer)) return;
@@ -257,49 +689,52 @@
       });
     }
 
-    // 5. Halos
+    // 7. Routed Signal Wires
+    if (visibility.routed_nets) {
+      drawRoutedNets(dpr);
+    }
+
+    // 8. Halos
     if (visibility.halos) {
       data.halos.forEach((h) => drawRect(h, null, "#f59e0b", 1.4 * dpr, [3 * dpr, 3 * dpr]));
     }
 
-    // 6. Components
-    const statusStyles = {
-      PLACED: ["rgba(44,160,44,0.55)", "#2ca02c", []],
-      FIXED: ["rgba(31,119,180,0.55)", "#1f77b4", []],
-      COVER: ["rgba(23,190,207,0.55)", "#17becf", []],
-      UNPLACED: ["rgba(214,39,40,0.35)", "#d62728", [6 * dpr, 4 * dpr]],
-      STDCELL: ["rgba(134,239,172,0.45)", "#22c55e", []],
-    };
+    // 9. Components (Canvas 2D fallback OR Pin-1 ticks on top of WebGL2 macros)
+    if (!glActive) {
+      const statusStyles = {
+        PLACED: ["rgba(44,160,44,0.55)", "#2ca02c", []],
+        FIXED: ["rgba(31,119,180,0.55)", "#1f77b4", []],
+        COVER: ["rgba(23,190,207,0.55)", "#17becf", []],
+        UNPLACED: ["rgba(214,39,40,0.35)", "#d62728", [6 * dpr, 4 * dpr]],
+        STDCELL: ["rgba(134,239,172,0.45)", "#22c55e", []],
+      };
 
-    data.components.forEach((c) => {
-      const show =
-        (c.status === "UNPLACED" && visibility.unplaced) ||
-        (c.status !== "UNPLACED" && c.is_stdcell && visibility.stdcells) ||
-        (!c.is_stdcell && c.status === "FIXED" && visibility.fixed) ||
-        (!c.is_stdcell && (c.status === "PLACED" || c.status === "COVER") && visibility.placed);
-      if (!show) return;
+      data.components.forEach((c) => {
+        const show =
+          (c.status === "UNPLACED" && visibility.unplaced) ||
+          (c.status !== "UNPLACED" && c.is_stdcell && visibility.stdcells) ||
+          (!c.is_stdcell && c.status === "FIXED" && visibility.fixed) ||
+          (!c.is_stdcell && (c.status === "PLACED" || c.status === "COVER") && visibility.placed);
+        if (!show) return;
 
-      const [fill, stroke, dash] = c.is_stdcell && c.status !== "UNPLACED" ? statusStyles.STDCELL : (statusStyles[c.status] || statusStyles.PLACED);
-      drawRect(c.bbox, fill, stroke, 1.2 * dpr, dash);
+        const [fill, stroke, dash] = c.is_stdcell && c.status !== "UNPLACED" ? statusStyles.STDCELL : (statusStyles[c.status] || statusStyles.PLACED);
+        drawRect(c.bbox, fill, stroke, 1.2 * dpr, dash);
 
-      if (!c.is_stdcell) {
-        const b = c.bbox;
-        const [ox, oy] = c.pin1_corner;
-        const tick = Math.min(b.x1 - b.x0, b.y1 - b.y0) * 0.14;
-        const dx = Math.abs(ox - b.x0) < 1e-3 ? tick : -tick;
-        const dy = Math.abs(oy - b.y0) < 1e-3 ? tick : -tick;
-        const pA = worldToScreen(ox + dx, oy);
-        const pB = worldToScreen(ox, oy + dy);
-        ctx.save();
-        ctx.strokeStyle = "#0f172a";
-        ctx.lineWidth = 1.5 * dpr;
-        ctx.beginPath();
-        ctx.moveTo(pA.x, pA.y);
-        ctx.lineTo(pB.x, pB.y);
-        ctx.stroke();
-        ctx.restore();
-      }
-    });
+        if (!c.is_stdcell) {
+          drawPin1Tick(c, dpr);
+        }
+      });
+    } else {
+      data.components.forEach((c) => {
+        if (c.is_stdcell) return;
+        const show =
+          (c.status === "UNPLACED" && visibility.unplaced) ||
+          (c.status === "FIXED" && visibility.fixed) ||
+          ((c.status === "PLACED" || c.status === "COVER") && visibility.placed);
+        if (!show) return;
+        drawPin1Tick(c, dpr);
+      });
+    }
 
     // 7. Macro LEF OBS & Pins
     if (visibility.macro_obs) {
@@ -403,12 +838,13 @@
     if (visibility.qa_issues) {
       data.report.issues.forEach((iss) => {
         if (!iss.rect_dbu) return;
+        if (qaSeverityFilter !== "ALL" && iss.severity !== qaSeverityFilter) return;
         const [x0, y0, x1, y1] = iss.rect_dbu;
         const pad = Math.max(data.units * 2, 1);
         drawRect(
           { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad },
           null,
-          "#ef4444",
+          iss.severity === "WARNING" ? "#f59e0b" : "#ef4444",
           2.2 * dpr
         );
       });
@@ -583,6 +1019,41 @@
     return best;
   }
 
+  function renderIssuesList() {
+    issuesList.innerHTML = "";
+    if (!data) return;
+    const allIssues = data.report.issues || [];
+    const filtered = qaSeverityFilter === "ALL"
+      ? allIssues
+      : allIssues.filter((iss) => iss.severity === qaSeverityFilter);
+
+    if (!allIssues.length) {
+      const li = document.createElement("li");
+      li.className = "issue-item PASS";
+      li.textContent = "PASS: No floorplan issues detected.";
+      issuesList.appendChild(li);
+    } else if (!filtered.length) {
+      const li = document.createElement("li");
+      li.className = "issue-item PASS";
+      li.textContent = `No ${qaSeverityFilter.toLowerCase()} issues found.`;
+      issuesList.appendChild(li);
+    } else {
+      filtered.forEach((iss) => {
+        const li = document.createElement("li");
+        li.className = `issue-item ${iss.severity}`;
+        li.textContent = `[${iss.severity}] ${iss.code}: ${iss.message}`;
+        if (iss.rect_dbu) {
+          li.addEventListener("click", () => {
+            const [x0, y0, x1, y1] = iss.rect_dbu;
+            const pad = Math.max(x1 - x0, y1 - y0, data.units * 40);
+            setBounds({ x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad }, 0.1, 0.1);
+          });
+        }
+        issuesList.appendChild(li);
+      });
+    }
+  }
+
   function populateUI() {
     const m = data.report.metrics;
     const cards = [
@@ -599,27 +1070,7 @@
       .map(([lbl, val]) => `<div class="metric-card"><div class="metric-label">${lbl}</div><div class="metric-val">${val}</div></div>`)
       .join("");
 
-    issuesList.innerHTML = "";
-    if (!data.report.issues.length) {
-      const li = document.createElement("li");
-      li.className = "issue-item PASS";
-      li.textContent = "PASS: No floorplan issues detected.";
-      issuesList.appendChild(li);
-    } else {
-      data.report.issues.forEach((iss) => {
-        const li = document.createElement("li");
-        li.className = `issue-item ${iss.severity}`;
-        li.textContent = `[${iss.severity}] ${iss.code}: ${iss.message}`;
-        if (iss.rect_dbu) {
-          li.addEventListener("click", () => {
-            const [x0, y0, x1, y1] = iss.rect_dbu;
-            const pad = Math.max(x1 - x0, y1 - y0, data.units * 40);
-            setBounds({ x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad }, 0.1, 0.1);
-          });
-        }
-        issuesList.appendChild(li);
-      });
-    }
+    renderIssuesList();
 
     // Layers
     semanticLayersEl.innerHTML = "";
@@ -664,7 +1115,7 @@
     }
 
     updateSearchResults();
-    statusBar.textContent = `Design: ${data.design} | 1um=${data.units} DBU | Macros=${m.macro_count} | Pins=${m.total_pins} | Errors=${data.report.summary.errors} Warnings=${data.report.summary.warnings}`;
+    statusBar.textContent = `[${rendererModeLabel()}] Design: ${data.design} | 1um=${data.units} DBU | Macros=${m.macro_count} | Pins=${m.total_pins} | Errors=${data.report.summary.errors} Warnings=${data.report.summary.warnings}`;
   }
 
   function applyFloorplanData(payload) {
@@ -673,13 +1124,20 @@
       return;
     }
     showError("");
+    sceneRequestSeq += 1;
+    const reqSeq = sceneRequestSeq;
     data = payload;
+    glHasData = false;
+    glInstanceCount = 0;
     selectedName = null;
     rulerP1 = null;
     rulerP2 = null;
     visibility.hidden_metals.clear();
     populateUI();
     setBounds(data.full_bounds, 0.06, 0.08);
+    if (payload.binary_url) {
+      loadSceneBinary(payload.binary_url, reqSeq, payload.component_count);
+    }
   }
 
   function updateSearchResults() {
@@ -799,9 +1257,22 @@
   });
 
   exportPngBtn.addEventListener("click", () => {
+    const off = document.createElement("canvas");
+    off.width = canvas.width;
+    off.height = canvas.height;
+    const offCtx = off.getContext("2d");
+    if (useWebGL()) {
+      renderWebGL();
+      offCtx.drawImage(glCanvas, 0, 0);
+    } else {
+      offCtx.fillStyle = "#ffffff";
+      offCtx.fillRect(0, 0, off.width, off.height);
+    }
+    offCtx.drawImage(canvas, 0, 0);
+
     const a = document.createElement("a");
     a.download = `${(data && data.design) || "floorplan"}_web.png`;
-    a.href = canvas.toDataURL("image/png");
+    a.href = off.toDataURL("image/png");
     a.click();
   });
 
@@ -918,6 +1389,10 @@
   });
 
   window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && quickstartModal && !quickstartModal.classList.contains("hidden")) {
+      closeQuickstart();
+      return;
+    }
     if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement.tagName)) return;
     if (e.key === "r" || e.key === "R") {
       if (data) setBounds(data.full_bounds, 0.06, 0.08);
@@ -928,8 +1403,9 @@
     }
   });
 
-  // Init: discover samples and auto-load first sample
+  // Init: WebGL2 setup, resize canvases, discover samples and auto-load first sample
   async function init() {
+    initWebGL2();
     resizeCanvas();
     try {
       const res = await fetch("/api/samples");

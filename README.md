@@ -8,19 +8,21 @@ An interactive Python application and CLI QA tool to **visualize VLSI DEF and LE
 
 - **IEEE DEF & Multi-LEF Support (`.def`, `.def.gz`, `.lef`, `.lef.gz`)**:
   - Streaming parser supporting plain and gzipped DEF/LEF files, `#` comments, negative coordinates, and multi-line statements.
-  - Load one or multiple LEF files (tech, stdcell, macro/IO LEFs) with `CLASS` (`BLOCK`, `PAD`, `CORE`), `ORIGIN`, `SIZE`, `SYMMETRY`, `PIN` port shapes (`RECT` + `POLYGON`), and `OBS` obstructions.
-  - Parse `DESIGN`, `UNITS DISTANCE MICRONS`, rectilinear `DIEAREA`, `COMPONENTS` (`PLACED`, `FIXED`, `COVER`, `UNPLACED`, `+ HALO [SOFT]`), `PINS` (multi-`PORT`, `+ LAYER` rects/polygons), `ROWS`, `BLOCKAGES`, `REGIONS`, `GROUPS`, `NETS`, and multi-hop `SPECIALNETS`.
+  - Load one or multiple LEF files (tech, stdcell, macro/IO LEFs) with `CLASS` (`BLOCK`, `PAD`, `CORE`), `ORIGIN`, `SIZE`, `SYMMETRY`, `PIN` port shapes (`RECT` + `POLYGON`), `OBS` obstructions, plus `parse_lef_library()` for `SITE` and tech `LAYER` (`TYPE`, `DIRECTION`, `PITCH`, `WIDTH`).
+  - Parse `DESIGN`, `UNITS DISTANCE MICRONS`, rectilinear `DIEAREA`, `COMPONENTS` (`PLACED`, `FIXED`, `COVER`, `UNPLACED`, `+ HALO [SOFT]`), `PINS` (multi-`PORT`, `+ LAYER` rects/polygons), `ROWS`, `TRACKS`, `GCELLGRID`, `VIAS`, `NONDEFAULTRULES`, `BLOCKAGES`, `REGIONS`, `GROUPS`, routed signal `NETS` (`+ ROUTED`/`+ FIXED`), and full `SPECIALNETS` (`+ RECT`, `+ SHAPE STRIPE|RING|FOLLOWPIN`).
   - Full 8-orientation transforms (`N`, `S`, `E`, `W`, `FN`, `FS`, `FE`, `FW`) with LEF `ORIGIN` offsets and pin-1 corner orientation markers.
-- **Interactive Floorplan Inspection**:
-  - Background threaded loading, native file browse dialogs (multi-LEF), and PNG export dialog.
+- **GPU-Accelerated WebGL2 & Interactive Inspection**:
+  - Dual-layer web viewport: **WebGL2 instanced quad shader** (`drawArraysInstanced`) fed by a compact binary `Float32Array` API (`/api/scene/<scene_id>.bin`, 32 bytes/instance, LRU cached) paired with a transparent **Canvas 2D HUD overlay** (with automatic Canvas 2D fallback).
+  - Background threaded loading, native file browse dialogs (multi-LEF), Quickstart modal, and composited PNG export.
   - Smooth cursor-centered **scroll zoom**, **right/middle mouse drag pan**, **Fit Die**, **Zoom to Selection**, and **`r` reset view**.
-  - **Incremental Layer Control Sidebar**: toggle Die, Rows, Regions, Blockages, Placed/Fixed/Unplaced macros, Standard Cells (`CLASS CORE`), Halos, Macro LEF Pins/OBS, I/O Pin directions, Net Flightlines (fan-in/fan-out for selected macro/pin), SpecialNets, QA overlays, LOD Labels, and individual metal layers (`M1`–`M10`).
+  - **Incremental Layer Control Sidebar**: toggle Die, Rows, Regions, Blockages, Placed/Fixed/Unplaced macros, Standard Cells (`CLASS CORE`), **Density Heatmap**, **Routing Tracks**, **Routed Signal Wires**, Halos, Macro LEF Pins/OBS, I/O Pin directions, Net Flightlines (fan-in/fan-out for selected macro/pin), SpecialNets, QA overlays, LOD Labels, and individual metal layers (`M1`–`M10`).
   - **Click Inspector & Wildcard Search**: glob (`*FIFO*`, `lan_en[*]`) or substring search, click-to-inspect in **both DBU and µm**.
   - **Interactive Ruler with Edge/Corner Snap**: measure `Δx`, `Δy`, and Euclidean distance in µm and DBU.
-- **Automated Floorplan QA & Headless CI Mode**:
-  - $O(N \log N)$ sweep-line checks for **macro overlaps**, **halo violations**, **placement blockage violations**, **out-of-die macros/pins** (including concave L-shape dies), **unplaced components/pins**, and **missing LEF definitions**.
+- **Automated Floorplan QA, Determinism & Headless CI Mode**:
+  - Vectorized `numpy` `searchsorted` sweep-line checks for **macro overlaps** (`OVERLAP`), summarized **standard-cell overlaps** (`STDCELL_OVERLAP`), **halo violations**, **placement blockage violations**, **out-of-die macros/pins** (including concave L-shape dies), **unplaced components/pins**, and **missing LEF definitions**.
+  - 100% deterministic issue ordering and JSON serialization (`--summary`), plus **QA severity filters** (`All` / `Errors` / `Warnings`) in the web UI.
   - Computes die area ($\text{mm}^2$), separate macro vs. standard-cell utilization %, and pin breakdowns by direction, die side, and metal layer.
-  - Headless `--export`, `--summary` (JSON), and `--check` (`--strict`) flags for OpenROAD/Innovus/ICC2 scripts and CI pipelines.
+  - Ready-to-use PnR integration hooks in [`eda_integrations/`](eda_integrations/) (`openroad_hook.tcl`, `innovus_hook.tcl`, `icc2_hook.tcl`, `Makefile.template`) and onboarding docs in [`docs/ENGINEER_GUIDE.md`](docs/ENGINEER_GUIDE.md).
 
 ---
 

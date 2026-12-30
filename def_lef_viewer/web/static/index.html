@@ -36,11 +36,13 @@
       <button type="button" id="fitDieBtn" class="btn">Fit Die</button>
       <button type="button" id="resetBtn" class="btn">Reset (R)</button>
       <button type="button" id="exportPngBtn" class="btn">Export PNG</button>
+      <button type="button" id="quickstartBtn" class="btn">Quickstart Guide</button>
     </div>
   </header>
 
   <main class="workspace">
     <section class="canvas-pane">
+      <canvas id="glCanvas"></canvas>
       <canvas id="floorplanCanvas"></canvas>
       <div class="legend-card" id="legendCard">
         <div><span class="swatch placed"></span>PLACED</div>
@@ -73,7 +75,14 @@
 
       <div id="qaTab" class="tab-panel active">
         <div id="metricsGrid" class="metrics-grid"></div>
-        <h4 class="section-title">Automated Floorplan Checks (click to zoom)</h4>
+        <div class="section-header-row">
+          <h4 class="section-title">Automated Floorplan Checks (click to zoom)</h4>
+          <div class="severity-filter" role="group" aria-label="Filter QA issues by severity">
+            <button type="button" class="filter-btn active" data-severity="ALL">All</button>
+            <button type="button" class="filter-btn" data-severity="ERROR">Errors</button>
+            <button type="button" class="filter-btn" data-severity="WARNING">Warnings</button>
+          </div>
+        </div>
         <ul id="issuesList" class="issues-list"></ul>
       </div>
 
@@ -91,6 +100,43 @@ Enable Ruler (with optional Snap) to measure channel distances.</pre>
       </div>
     </aside>
   </main>
+
+  <div id="quickstartModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="quickstartTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="quickstartTitle">Quickstart Guide &mdash; DEF/LEF Floorplan Viewer</h3>
+        <button type="button" id="closeQuickstartBtn" class="modal-close" aria-label="Close quickstart guide">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-intro">Follow these steps to inspect a new chip floorplan, triage physical checks, and integrate with CI:</p>
+        <ol class="quickstart-steps">
+          <li>
+            <strong>Load Sample / Explore Floorplan</strong>
+            <span>Choose a built-in floorplan from the dropdown and click <em>Load Sample</em>. Scroll to zoom, drag to pan, and press <code>R</code> to reset or click <em>Fit Die</em>.</span>
+          </li>
+          <li>
+            <strong>Upload DEF + LEF(s) &amp; Analyze</strong>
+            <span>Select your design's <code>.def</code> (plain or <code>.gz</code>) and one or more macro/tech <code>.lef</code> files, then click <em>Load &amp; Analyze</em>. Large designs (&gt;10k instances) stream directly to the WebGL2 GPU instanced renderer.</span>
+          </li>
+          <li>
+            <strong>Inspect Layers, Density Heatmap, Tracks &amp; QA Triage</strong>
+            <span>Toggle <em>Density Heatmap</em>, <em>Routing Tracks</em>, <em>Routed Signal Wires</em>, and metal layers under <strong>Layers</strong>. Use the <strong>QA &amp; Metrics</strong> severity filters (All / Errors / Warnings) and click any issue to zoom straight to the violation.</span>
+          </li>
+          <li>
+            <strong>Measure Channels with Snapped Ruler</strong>
+            <span>Enable <em>Ruler</em> (with <em>Snap</em> checked) to snap to macro corners, edges, and I/O pins. Click two points to measure <code>dX</code>, <code>dY</code>, and Euclidean distance in DBU and &micro;m.</span>
+          </li>
+          <li>
+            <strong>Run CI Gate via CLI (<code>def-lef-check</code> / JSON report)</strong>
+            <span>Automate floorplan checks in CI with <code>def-lef-check</code> to emit a structured JSON report and fail builds when errors exceed policy thresholds.</span>
+          </li>
+        </ol>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="quickstartDoneBtn" class="btn primary">Got it</button>
+      </div>
+    </div>
+  </div>
 
   <footer class="statusbar" id="statusBar">
     Ready — Scroll to zoom, drag to pan, click to inspect, 'R' to reset.

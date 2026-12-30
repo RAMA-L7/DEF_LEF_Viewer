@@ -1,0 +1,132 @@
+# ==============================================================================
+# DEF/LEF Viewer — Floorplan QA & CI Regression Makefile Template
+# ==============================================================================
+# Copy this file to your design/PnR repo (e.g. as Makefile.dlv) and customize
+# the DEF, LEF, and checkpoint variables below.
+#
+# Quick examples:
+#   make -f Makefile.dlv check
+#   make -f Makefile.dlv check STRICT=1
+#   make -f Makefile.dlv export SHOW_OBS=1 FLIGHTLINES=1 DPI=300
+#   make -f Makefile.dlv ci
+#   make -f Makefile.dlv web PORT=8765
+#   make -f Makefile.dlv gui
+# ==============================================================================
+
+# Tooling
+DLV_BIN     ?= def-lef-viewer
+WEB_HOST    ?= 127.0.0.1
+WEB_PORT    ?= 8765
+
+# Input design files (override on the command line or in your project env)
+DEF         ?= checkpoints/floorplan.def
+LEFS        ?= tech.lef stdcell.lef macros.lef
+
+# Optional multi-checkpoint regression list (expects $(CKPT_DIR)/<stage>.def)
+CKPT_DIR    ?= checkpoints
+CHECKPOINTS ?= floorplan place cts route
+
+# Output directory and artifact paths
+OUT_DIR     ?= reports/dlv
+BASENAME    ?= $(basename $(notdir $(DEF)))
+OUT_PNG     ?= $(OUT_DIR)/$(BASENAME).png
+OUT_JSON    ?= $(OUT_DIR)/$(BASENAME).summary.json
+
+# Rendering / QA options
+DPI         ?= 300
+STRICT      ?= 0
+SHOW_OBS    ?= 0
+FLIGHTLINES ?= 0
+NO_LABELS   ?= 0
+
+# Build optional CLI flags cleanly
+DLV_OPT_FLAGS :=
+ifeq ($(STRICT),1)
+  DLV_OPT_FLAGS += --strict
+endif
+ifeq ($(SHOW_OBS),1)
+  DLV_OPT_FLAGS += --show-obs
+endif
+ifeq ($(FLIGHTLINES),1)
+  DLV_OPT_FLAGS += --flightlines
+endif
+ifeq ($(NO_LABELS),1)
+  DLV_OPT_FLAGS += --no-labels
+endif
+
+.PHONY: help check check-strict export summary report ci ci-all gui web clean
+
+help:
+	@echo "DEF/LEF Viewer QA Targets:"
+	@echo "  check        Run automated QA checks on DEF/LEF (fails on ERRORs; exit 1)"
+	@echo "  check-strict Run QA checks and fail on WARNINGs too (--strict)"
+	@echo "  export       Export floorplan PNG to OUT_PNG (supports DPI, SHOW_OBS, FLIGHTLINES, NO_LABELS)"
+	@echo "  summary      Write JSON metrics & QA report to OUT_JSON"
+	@echo "  report       Export PNG + JSON summary without failing on QA warnings/errors"
+	@echo "  ci           Full single-checkpoint CI gate: export PNG + JSON + --check"
+	@echo "  ci-all       Run CI gate across all CHECKPOINTS in CKPT_DIR"
+	@echo "  gui          Open interactive desktop viewer with DEF and LEFS loaded"
+	@echo "  web          Launch browser-based web viewer server (--web)"
+	@echo "  clean        Remove OUT_DIR artifacts"
+
+$(OUT_DIR):
+	@mkdir -p $(OUT_DIR)
+
+# Automated QA check: exits 1 on ERROR-level issues (or WARNINGs when STRICT=1),
+# exits 2 if DEF or any LEF file is missing.
+check:
+	$(DLV_BIN) --def $(DEF) --lef $(LEFS) --check $(DLV_OPT_FLAGS)
+
+check-strict:
+	$(DLV_BIN) --def $(DEF) --lef $(LEFS) --check --strict
+
+# Export high-resolution floorplan image
+export: $(OUT_DIR)
+	$(DLV_BIN) --def $(DEF) --lef $(LEFS) \
+		--export $(OUT_PNG) --dpi $(DPI) $(DLV_OPT_FLAGS)
+
+# Generate JSON metrics & QA report (use OUT_JSON=- to stream to stdout)
+summary: $(OUT_DIR)
+	$(DLV_BIN) --def $(DEF) --lef $(LEFS) --summary $(OUT_JSON)
+
+# Generate PNG + JSON artifacts only (does not fail build on QA violations)
+report: $(OUT_DIR)
+	$(DLV_BIN) --def $(DEF) --lef $(LEFS) \
+		--export $(OUT_PNG) --dpi $(DPI) \
+		--summary $(OUT_JSON) \
+		$(DLV_OPT_FLAGS)
+
+# Primary CI gate: generates PNG snapshot, JSON report, and fails on ERROR issues
+ci: $(OUT_DIR)
+	$(DLV_BIN) --def $(DEF) --lef $(LEFS) \
+		--export $(OUT_PNG) --dpi $(DPI) \
+		--summary $(OUT_JSON) \
+		--check $(DLV_OPT_FLAGS)
+
+# Multi-checkpoint regression: runs ci on each $(CKPT_DIR)/<stage>.def
+ci-all: $(OUT_DIR)
+	@status=0; \
+	for stage in $(CHECKPOINTS); do \
+		def_file="$(CKPT_DIR)/$$stage.def"; \
+		if [ ! -f "$$def_file" ]; then \
+			echo "[SKIP] Missing checkpoint: $$def_file"; \
+			continue; \
+		fi; \
+		echo "[RUN ] Checking $$stage ($$def_file)"; \
+		$(DLV_BIN) --def "$$def_file" --lef $(LEFS) \
+			--export "$(OUT_DIR)/$$stage.png" --dpi $(DPI) \
+			--summary "$(OUT_DIR)/$$stage.summary.json" \
+			--check $(DLV_OPT_FLAGS) || status=$$?; \
+	done; \
+	exit $$status
+
+# Interactive desktop GUI viewer (loads DEF and LEFs directly)
+gui:
+	$(DLV_BIN) --def $(DEF) --lef $(LEFS)
+
+# Interactive browser-based web viewer server (upload DEF/LEF or browse samples in UI)
+web:
+	$(DLV_BIN) --web --host $(WEB_HOST) --port $(WEB_PORT)
+
+clean:
+	@rm -rf $(OUT_DIR)

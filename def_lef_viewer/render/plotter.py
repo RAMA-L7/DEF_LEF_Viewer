@@ -14,6 +14,7 @@ from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection, PatchCollection
 from matplotlib.lines import Line2D
 from matplotlib.text import Text
+import numpy as np
 
 from def_lef_viewer.checks.floorplan import Issue
 from def_lef_viewer.model import (
@@ -115,6 +116,9 @@ class LayerVisibility:
     pins_inout: bool = True
     pin_rects: bool = True
     specialnets: bool = True
+    tracks: bool = False
+    routed_nets: bool = False
+    density_heatmap: bool = False
     flightlines: bool = False
     qa_issues: bool = True
     labels: bool = True
@@ -403,6 +407,8 @@ def apply_visibility(scene: RenderScene, vis: LayerVisibility) -> None:
         "pins_input": vis.pins_input,
         "pins_output": vis.pins_output,
         "pins_inout": vis.pins_inout,
+        "tracks": vis.tracks,
+        "density_heatmap": vis.density_heatmap,
         "flightlines": vis.flightlines,
         "qa_issues": vis.qa_issues,
     }
@@ -419,6 +425,8 @@ def apply_visibility(scene: RenderScene, vis: LayerVisibility) -> None:
                 or (source_kind == "macro_obs" and vis.macro_obs)
                 or (source_kind == "pin_rects" and vis.pin_rects)
                 or (source_kind == "specialnets" and vis.specialnets)
+                or (source_kind == "tracks" and vis.tracks)
+                or (source_kind == "routed_nets" and vis.routed_nets)
                 or (source_kind == "blockages" and vis.blockages)
             )
             art.set_visible(layer_on and kind_on)
@@ -562,6 +570,48 @@ def draw_scene(
                 ),
             )
 
+    # 2b. Routing tracks (batched, stride-capped for readability & scale)
+    if def_data.tracks:
+        max_lines_per_grid = 200
+        max_total_tracks = 2000
+        total_emitted = 0
+        tracks_by_layer: dict[Optional[str], list[list[tuple[float, float]]]] = {}
+        for tg in def_data.tracks:
+            if tg.num_tracks <= 0 or tg.step == 0 or total_emitted >= max_total_tracks:
+                continue
+            direction = (tg.direction or "").upper()
+            if direction not in ("X", "Y"):
+                continue
+            remaining = max_total_tracks - total_emitted
+            cap = min(max_lines_per_grid, remaining)
+            stride = max(1, math.ceil(tg.num_tracks / cap))
+            segs: list[list[tuple[float, float]]] = []
+            for idx in range(0, tg.num_tracks, stride):
+                coord = tg.start + idx * tg.step
+                if direction == "X":
+                    segs.append([(coord, die_bbox.y0), (coord, die_bbox.y1)])
+                else:
+                    segs.append([(die_bbox.x0, coord), (die_bbox.x1, coord)])
+            if not segs:
+                continue
+            total_emitted += len(segs)
+            if tg.layers:
+                lay = tg.layers[0]
+                seen_layers.add(lay)
+                tracks_by_layer.setdefault(lay, []).extend(segs)
+            else:
+                tracks_by_layer.setdefault(None, []).extend(segs)
+
+        for lay, segs in tracks_by_layer.items():
+            color = metal_color(lay) if lay else "#94a3b8"
+            lc = ax.add_collection(
+                LineCollection(segs, colors=color, linewidths=0.45, linestyles=":", alpha=0.45, zorder=1)
+            )
+            if lay:
+                _reg_metal(lay, "tracks", lc)
+            else:
+                _reg("tracks", lc)
+
     # 3. Regions (batched)
     if def_data.regions:
         reg_patches = []
@@ -660,6 +710,8 @@ def draw_scene(
     macro_layer_rects: dict[str, list[patches.Patch]] = {}
     macro_obs_rects: dict[str, list[patches.Patch]] = {}
     comp_centers: dict[str, tuple[float, float]] = {}
+    stdcell_xs: list[float] = []
+    stdcell_ys: list[float] = []
 
     def _process_component(comp: Component, bbox: Rect, is_unplaced: bool) -> None:
         all_x.extend((bbox.x0, bbox.x1))
@@ -672,6 +724,8 @@ def draw_scene(
             group_key = "unplaced"
         elif std:
             group_key = "stdcells"
+            stdcell_xs.append(bbox.center[0])
+            stdcell_ys.append(bbox.center[1])
         elif comp.status == "FIXED":
             group_key = "fixed"
         elif comp.status == "COVER":
@@ -794,6 +848,27 @@ def draw_scene(
     if orient_segments:
         _reg("placed", ax.add_collection(LineCollection(orient_segments, colors="#0f172a", linewidths=1.2, zorder=5)))
 
+    # 5b. Optional 2D stdcell density heatmap overlay (via numpy.histogram2d + imshow)
+    if stdcell_xs and die_bbox.width > 0 and die_bbox.height > 0:
+        hist, _, _ = np.histogram2d(
+            stdcell_xs,
+            stdcell_ys,
+            bins=(32, 32),
+            range=[[die_bbox.x0, die_bbox.x1], [die_bbox.y0, die_bbox.y1]],
+        )
+        if hist.max() > 0:
+            im = ax.imshow(
+                hist.T,
+                origin="lower",
+                extent=[die_bbox.x0, die_bbox.x1, die_bbox.y0, die_bbox.y1],
+                cmap="YlOrRd",
+                alpha=0.5,
+                interpolation="nearest",
+                aspect="equal",
+                zorder=2,
+            )
+            _reg("density_heatmap", im)
+
     for layer, plist in macro_obs_rects.items():
         mc = metal_color(layer)
         _reg_metal(
@@ -830,6 +905,38 @@ def draw_scene(
                 "specialnets",
                 ax.add_collection(
                     PatchCollection(plist, facecolors=mc, edgecolors=mc, linewidths=0.3, alpha=0.4, zorder=3)
+                ),
+            )
+
+    # 6b. Routed signal nets (wire shapes)
+    if def_data.nets:
+        max_routed_shapes = 5000
+        routed_count = 0
+        rn_by_layer: dict[str, list[patches.Rectangle]] = {}
+        for net in def_data.nets:
+            if not net.shapes:
+                continue
+            for lr in net.shapes:
+                if routed_count >= max_routed_shapes:
+                    break
+                seen_layers.add(lr.layer)
+                rn_by_layer.setdefault(lr.layer, []).append(
+                    patches.Rectangle(
+                        (lr.rect.x0, lr.rect.y0),
+                        max(lr.rect.width, 1.0),
+                        max(lr.rect.height, 1.0),
+                    )
+                )
+                routed_count += 1
+            if routed_count >= max_routed_shapes:
+                break
+        for layer, plist in rn_by_layer.items():
+            mc = metal_color(layer)
+            _reg_metal(
+                layer,
+                "routed_nets",
+                ax.add_collection(
+                    PatchCollection(plist, facecolors=mc, edgecolors=mc, linewidths=0.25, alpha=0.65, zorder=4)
                 ),
             )
 

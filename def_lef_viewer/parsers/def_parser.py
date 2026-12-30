@@ -10,6 +10,7 @@ from def_lef_viewer.model import (
     Blockage,
     Component,
     DefData,
+    GCellGrid,
     Group,
     LayerPolygon,
     LayerRect,
@@ -19,6 +20,8 @@ from def_lef_viewer.model import (
     Rect,
     Region,
     Row,
+    TrackGrid,
+    ViaDef,
 )
 from def_lef_viewer.parsers.common import (
     DEF_RECT_RE,
@@ -35,6 +38,21 @@ ROW_RE = re.compile(
     r"DO\s+(\d+)\s+BY\s+(\d+)\s+STEP\s+(-?\d+)\s+(-?\d+)",
     re.IGNORECASE,
 )
+TRACKS_RE = re.compile(
+    r"^TRACKS\s+(X|Y)\s+(-?\d+)\s+DO\s+(\d+)\s+STEP\s+(\d+)(.*)$",
+    re.IGNORECASE,
+)
+TRACKS_LAYER_RE = re.compile(r"\bLAYER\s+([^;]+)", re.IGNORECASE)
+GCELLGRID_RE = re.compile(
+    r"^GCELLGRID\s+(X|Y)\s+(-?\d+)\s+DO\s+(\d+)\s+STEP\s+(\d+)",
+    re.IGNORECASE,
+)
+VIA_HEAD_RE = re.compile(r"^-\s+(\S+)\s*(.*);$", re.DOTALL)
+VIA_RECT_RE = re.compile(
+    r"\+\s+RECT\s+(\S+)(?:\s+\+\s+MASK\s+\d+)?\s+\(\s*(-?\d+)\s+(-?\d+)\s*\)\s*\(\s*(-?\d+)\s+(-?\d+)\s*\)",
+    re.IGNORECASE,
+)
+NDR_HEAD_RE = re.compile(r"^-\s+(\S+)")
 COMP_HEAD_RE = re.compile(r"^-\s+(\S+)\s+(\S+)\s+(.*);$")
 COMP_STATUS_RE = re.compile(
     r"\+\s+(UNPLACED|PLACED|FIXED|COVER)(?:\s+\(\s*(-?\d+)\s+(-?\d+)\s*\)\s+([NSEWFR]{1,2}))?"
@@ -65,12 +83,35 @@ GROUP_REGION_RE = re.compile(r"\+\s+REGION\s+(\S+)")
 NET_HEAD_RE = re.compile(r"^-\s+(\S+)\s+(.*);$")
 NET_CONN_RE = re.compile(r"\(\s*(\S+)\s+(\S+)\s*\)")
 NET_USE_RE = re.compile(r"\+\s+USE\s+(\S+)")
-SPECIAL_ROUTED_HEAD_RE = re.compile(
-    r"(?:ROUTED|NEW|FIXED|COVER)\s+(\S+)\s+(\d+)(?:\s+\+\s+SHAPE\s+\S+)?((?:\s*\(\s*(?:-?\d+|\*)\s+(?:-?\d+|\*)\s*\))+)"
+NET_CLAUSE_SPLIT_RE = re.compile(
+    r"(?=\+\s+(?:ROUTED|FIXED|COVER|NOSHIELD|SHIELDNET|USE|RECT|POLYGON|NONDEFAULTRULE|SOURCE|WEIGHT|XTALK|ORIGINAL|PATTERN|ESTCAP|FIXEDBUMP|PROPERTY)\b)",
+    re.IGNORECASE,
 )
-SPECIAL_RECT_RE = re.compile(
-    r"(?:ROUTED|NEW|FIXED|COVER)\s+(\S+)\s+\+\s+SHAPE\s+\S+\s+\(\s*(-?\d+)\s+(-?\d+)\s*\)\s*\(\s*(-?\d+)\s+(-?\d+)\s*\)"
+NET_CONN_SPLIT_RE = re.compile(
+    r"\+\s+(?:ROUTED|FIXED|COVER|NOSHIELD|SHIELDNET|USE|RECT|POLYGON|NONDEFAULTRULE|SOURCE|WEIGHT|XTALK|ORIGINAL|PATTERN|ESTCAP|FIXEDBUMP|PROPERTY)\b",
+    re.IGNORECASE,
 )
+NET_DIRECT_RECT_RE = re.compile(
+    r"^\+\s+RECT\s+(\S+)(?:\s+\+\s+MASK\s+\d+)?\s+\(\s*(-?\d+)\s+(-?\d+)\s*\)\s*\(\s*(-?\d+)\s+(-?\d+)\s*\)",
+    re.IGNORECASE,
+)
+_ROUTE_SUB_KEYWORDS = frozenset(
+    {
+        "SHAPE",
+        "MASK",
+        "STYLE",
+        "TAPER",
+        "TAPERRULE",
+        "VIRTUAL",
+        "RECT",
+        "DO",
+        "BY",
+        "STEP",
+        "NEW",
+        "+",
+    }
+)
+_DEF_ORIENTS = frozenset({"N", "S", "E", "W", "FN", "FS", "FE", "FW"})
 
 
 def _parse_component(stmt: str) -> Component | None:
@@ -193,35 +234,170 @@ def _parse_blockage(stmt: str) -> Blockage | None:
     return None
 
 
-def _parse_special_shapes(rest: str) -> list[LayerRect]:
+def _parse_via(stmt: str) -> ViaDef | None:
+    m = VIA_HEAD_RE.match(stmt)
+    if not m:
+        return None
+    name, rest = m.groups()
+    rects = tuple(
+        LayerRect(
+            layer=rm.group(1),
+            rect=Rect(int(rm.group(2)), int(rm.group(3)), int(rm.group(4)), int(rm.group(5))),
+        )
+        for rm in VIA_RECT_RE.finditer(rest)
+    )
+    return ViaDef(name=name, layers=rects)
+
+
+def _parse_routing_geometry(
+    rest: str, is_special: bool
+) -> tuple[list[LayerRect], list[tuple[str, int, int]]]:
     shapes: list[LayerRect] = []
-    pt_re = re.compile(r"\(\s*(-?\d+|\*)\s+(-?\d+|\*)\s*\)")
-    for rm in SPECIAL_ROUTED_HEAD_RE.finditer(rest):
-        layer = rm.group(1)
-        width = int(rm.group(2))
-        half = max(width * 0.5, 1.0)
-        pts_raw = pt_re.findall(rm.group(3))
-        prev_x: int | None = None
-        prev_y: int | None = None
-        for sx, sy in pts_raw:
-            cur_x = prev_x if sx == "*" else int(sx)
-            cur_y = prev_y if sy == "*" else int(sy)
-            if cur_x is None or cur_y is None:
-                continue
-            if prev_x is not None and prev_y is not None:
-                shapes.append(
-                    LayerRect(
-                        layer=layer,
-                        rect=Rect(
-                            min(prev_x, cur_x) - half,
-                            min(prev_y, cur_y) - half,
-                            max(prev_x, cur_x) + half,
-                            max(prev_y, cur_y) + half,
-                        ),
-                    )
+    vias: list[tuple[str, int, int]] = []
+    clauses = NET_CLAUSE_SPLIT_RE.split(rest)
+
+    for clause in clauses:
+        c = clause.strip()
+        if not c.startswith("+"):
+            continue
+
+        direct_rect_m = NET_DIRECT_RECT_RE.match(c)
+        if direct_rect_m:
+            shapes.append(
+                LayerRect(
+                    layer=direct_rect_m.group(1),
+                    rect=Rect(
+                        int(direct_rect_m.group(2)),
+                        int(direct_rect_m.group(3)),
+                        int(direct_rect_m.group(4)),
+                        int(direct_rect_m.group(5)),
+                    ),
                 )
-            prev_x, prev_y = cur_x, cur_y
-    return shapes
+            )
+            continue
+
+        head_m = re.match(r"^\+\s+(ROUTED|FIXED|COVER)\s+(.*)$", c, re.IGNORECASE | re.DOTALL)
+        if not head_m:
+            continue
+
+        subpaths = re.split(r"\bNEW\b", head_m.group(2), flags=re.IGNORECASE)
+        for sub in subpaths:
+            normalized = sub.replace("(", " ( ").replace(")", " ) ")
+            tokens = normalized.split()
+            if not tokens:
+                continue
+
+            idx = 0
+            layer = tokens[idx]
+            idx += 1
+
+            width = 0
+            if is_special and idx < len(tokens) and tokens[idx].lstrip("-").isdigit():
+                width = int(tokens[idx])
+                idx += 1
+            half = max(width * 0.5, 1.0)
+
+            prev_x: int | None = None
+            prev_y: int | None = None
+            prev_was_point = False
+            pts_in_sub: list[tuple[int, int]] = []
+
+            while idx < len(tokens):
+                tok = tokens[idx]
+                upper = tok.upper()
+
+                if tok == "+":
+                    # Skip sub-clause modifiers like + SHAPE STRIPE, + MASK 1, + STYLE 2, + TAPER, + TAPERRULE rule
+                    idx += 1
+                    if idx < len(tokens):
+                        mod = tokens[idx].upper()
+                        idx += 1
+                        if mod in ("SHAPE", "MASK", "STYLE", "TAPERRULE") and idx < len(tokens):
+                            idx += 1
+                    prev_was_point = False
+                    continue
+
+                if upper in ("VIRTUAL", "RECT"):
+                    # Skip RECT ( dx1 dy1 dx2 dy2 ) or VIRTUAL keyword
+                    idx += 1
+                    if upper == "RECT" and idx < len(tokens) and tokens[idx] == "(":
+                        while idx < len(tokens) and tokens[idx] != ")":
+                            idx += 1
+                        if idx < len(tokens):
+                            idx += 1
+                    continue
+
+                if tok == "(":
+                    # Parse coordinate tuple: ( x y [ext] )
+                    if idx + 3 < len(tokens):
+                        sx, sy = tokens[idx + 1], tokens[idx + 2]
+                        close_idx = idx + 3
+                        while close_idx < len(tokens) and tokens[close_idx] != ")":
+                            close_idx += 1
+                        if close_idx < len(tokens):
+                            try:
+                                cur_x = prev_x if sx == "*" else int(sx)
+                                cur_y = prev_y if sy == "*" else int(sy)
+                            except ValueError:
+                                idx = close_idx + 1
+                                prev_was_point = False
+                                continue
+                            if cur_x is not None and cur_y is not None:
+                                if prev_x is not None and prev_y is not None:
+                                    if (
+                                        is_special
+                                        and width == 0
+                                        and prev_x != cur_x
+                                        and prev_y != cur_y
+                                    ):
+                                        shapes.append(
+                                            LayerRect(
+                                                layer=layer,
+                                                rect=Rect(
+                                                    min(prev_x, cur_x),
+                                                    min(prev_y, cur_y),
+                                                    max(prev_x, cur_x),
+                                                    max(prev_y, cur_y),
+                                                ),
+                                            )
+                                        )
+                                    else:
+                                        shapes.append(
+                                            LayerRect(
+                                                layer=layer,
+                                                rect=Rect(
+                                                    min(prev_x, cur_x) - half,
+                                                    min(prev_y, cur_y) - half,
+                                                    max(prev_x, cur_x) + half,
+                                                    max(prev_y, cur_y) + half,
+                                                ),
+                                            )
+                                        )
+                                prev_x, prev_y = cur_x, cur_y
+                                pts_in_sub.append((cur_x, cur_y))
+                                prev_was_point = True
+                            idx = close_idx + 1
+                            continue
+                    idx += 1
+                    prev_was_point = False
+                    continue
+
+                if prev_was_point and upper not in _ROUTE_SUB_KEYWORDS and prev_x is not None and prev_y is not None:
+                    vias.append((tok, prev_x, prev_y))
+                    idx += 1
+                    if idx < len(tokens) and tokens[idx].upper() in _DEF_ORIENTS:
+                        idx += 1
+                    # Skip optional DO ... BY ... STEP ... after via array
+                    if idx < len(tokens) and tokens[idx].upper() == "DO":
+                        while idx < len(tokens) and tokens[idx] != "(" and tokens[idx] != "+":
+                            idx += 1
+                    prev_was_point = False
+                    continue
+
+                idx += 1
+                prev_was_point = False
+
+    return shapes, vias
 
 
 def _parse_net(stmt: str, is_special: bool) -> Net | None:
@@ -229,20 +405,17 @@ def _parse_net(stmt: str, is_special: bool) -> Net | None:
     if not m:
         return None
     name, rest = m.groups()
-    conn_section = re.split(
-        r"\+\s+(?:ROUTED|FIXED|COVER|NOSHIELD|SHIELDNET|USE|RECT|POLYGON)\b",
-        rest,
-        maxsplit=1,
-    )[0]
+    conn_section = NET_CONN_SPLIT_RE.split(rest, maxsplit=1)[0]
     conns = [NetConnection(target=cm.group(1), pin=cm.group(2)) for cm in NET_CONN_RE.finditer(conn_section)]
     use_m = NET_USE_RE.search(rest)
-    shapes = _parse_special_shapes(rest) if is_special else []
+    shapes, vias = _parse_routing_geometry(rest, is_special=is_special)
     return Net(
         name=name,
         connections=conns,
         is_special=is_special,
         use=use_m.group(1).upper() if use_m else None,
         shapes=shapes,
+        vias=vias,
     )
 
 
@@ -281,6 +454,51 @@ def parse_def(path: Union[str, Path]) -> DefData:
                         step_y=int(rm.group(9)),
                     )
                 )
+        elif ln.startswith("TRACKS "):
+            stmt = collect_semicolon_statement(ln, line_iter)
+            tm = TRACKS_RE.match(stmt.rstrip(";").strip())
+            if tm:
+                lm = TRACKS_LAYER_RE.search(tm.group(5))
+                layers = tuple(lm.group(1).split()) if lm else ()
+                d.tracks.append(
+                    TrackGrid(
+                        direction=tm.group(1).upper(),
+                        start=int(tm.group(2)),
+                        num_tracks=int(tm.group(3)),
+                        step=int(tm.group(4)),
+                        layers=layers,
+                    )
+                )
+        elif ln.startswith("GCELLGRID "):
+            stmt = collect_semicolon_statement(ln, line_iter)
+            gm = GCELLGRID_RE.match(stmt.rstrip(";").strip())
+            if gm:
+                d.gcell_grids.append(
+                    GCellGrid(
+                        direction=gm.group(1).upper(),
+                        start=int(gm.group(2)),
+                        num_cells=int(gm.group(3)),
+                        step=int(gm.group(4)),
+                    )
+                )
+        elif ln.startswith("VIAS "):
+            for inner in line_iter:
+                if inner.startswith("END VIAS"):
+                    break
+                if inner.startswith("-"):
+                    stmt = collect_semicolon_statement(inner, line_iter)
+                    via = _parse_via(stmt)
+                    if via:
+                        d.vias[via.name] = via
+        elif ln.startswith("NONDEFAULTRULES "):
+            for inner in line_iter:
+                if inner.startswith("END NONDEFAULTRULES"):
+                    break
+                if inner.startswith("-"):
+                    stmt = collect_semicolon_statement(inner, line_iter)
+                    nm = NDR_HEAD_RE.match(stmt)
+                    if nm:
+                        d.ndr_names.append(nm.group(1))
         elif ln.startswith("COMPONENTS"):
             for inner in line_iter:
                 if inner.startswith("END COMPONENTS"):

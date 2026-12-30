@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import mimetypes
 import os
+import struct
 import tempfile
+import threading
 import webbrowser
+from collections import OrderedDict
 from email.parser import BytesParser
 from email.policy import default as email_default
 from http import HTTPStatus
@@ -36,6 +41,42 @@ from def_lef_viewer.render.plotter import _compute_unplaced_boxes, metal_color
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+
+_SCENE_CACHE_MAX = 8
+_SCENE_CACHE: OrderedDict[str, bytes] = OrderedDict()
+_SCENE_CACHE_LOCK = threading.Lock()
+
+_COMP_STRUCT = struct.Struct("<8f")
+_MACRO_STATUS_CODES: dict[str, float] = {
+    "PLACED": 0.0,
+    "FIXED": 1.0,
+    "COVER": 2.0,
+    "UNPLACED": 3.0,
+}
+_STDCELL_STATUS_CODE = 4.0
+_MAX_VERBOSE_COMPONENTS = 10_000
+_MAX_TRACK_LINES = 2000
+_MAX_ROUTED_SHAPES = 5000
+_DENSITY_NX = 32
+_DENSITY_NY = 32
+
+
+def _store_scene_binary(scene_id: str, data: bytes) -> None:
+    with _SCENE_CACHE_LOCK:
+        if scene_id in _SCENE_CACHE:
+            _SCENE_CACHE.move_to_end(scene_id)
+        _SCENE_CACHE[scene_id] = data
+        while len(_SCENE_CACHE) > _SCENE_CACHE_MAX:
+            _SCENE_CACHE.popitem(last=False)
+
+
+def get_scene_binary(scene_id: str) -> Optional[bytes]:
+    """Retrieve packed float32 component buffer bytes for a cached scene_id."""
+    with _SCENE_CACHE_LOCK:
+        data = _SCENE_CACHE.get(scene_id)
+        if data is not None:
+            _SCENE_CACHE.move_to_end(scene_id)
+        return data
 
 
 def _rect_dict(r: Rect) -> dict[str, float]:
@@ -71,11 +112,19 @@ def serialize_floorplan(
 
     unplaced_boxes = _compute_unplaced_boxes(unplaced_comps, macros, units, die_bbox)
 
+    total_components = len(placed_comps) + len(unplaced_boxes)
+    include_all_components = total_components <= _MAX_VERBOSE_COMPONENTS
+
     components_out: list[dict[str, Any]] = []
     halos_out: list[dict[str, float]] = []
     macro_pins_out: list[dict[str, Any]] = []
     macro_obs_out: list[dict[str, Any]] = []
     comp_centers: dict[str, tuple[float, float]] = {}
+    comp_bin_buf = bytearray()
+
+    die_w = max(die_bbox.width, 1.0)
+    die_h = max(die_bbox.height, 1.0)
+    density_counts = [0] * (_DENSITY_NX * _DENSITY_NY)
 
     def _emit_component(comp, bbox: Rect, is_unplaced: bool) -> None:
         all_x.extend((bbox.x0, bbox.x1))
@@ -91,33 +140,63 @@ def serialize_floorplan(
         cx_corner = bbox.x0 if abs(ox - bbox.x0) <= abs(ox - bbox.x1) else bbox.x1
         cy_corner = bbox.y0 if abs(oy - bbox.y0) <= abs(oy - bbox.y1) else bbox.y1
 
-        components_out.append(
-            {
-                "inst": comp.inst,
-                "short_inst": os.path.basename(comp.inst),
-                "cell": comp.cell,
-                "macro_class": m.macro_class if m else "UNKNOWN",
-                "is_stdcell": std,
-                "status": "UNPLACED" if is_unplaced else comp.status,
-                "orient": comp.orient,
-                "bbox": _rect_dict(bbox),
-                "pin1_corner": [cx_corner, cy_corner],
-                "halo": list(comp.halo) if comp.halo else None,
-                "details": {
-                    "Type": "Standard Cell" if std else "Macro / Block",
-                    "Instance": comp.inst,
-                    "Cell": comp.cell,
-                    "Class": m.macro_class if m else "UNKNOWN (Missing LEF)",
-                    "Status": comp.status,
-                    "Orientation": comp.orient,
-                    "Position (DBU)": f"({int(bbox.x0)}, {int(bbox.y0)})" if not is_unplaced else "UNPLACED",
-                    "Position (um)": f"({bbox.x0 / units:.3f}, {bbox.y0 / units:.3f})" if not is_unplaced else "UNPLACED",
-                    "Size (um)": f"{bbox.width / units:.3f} x {bbox.height / units:.3f}",
-                    "Size (DBU)": f"{int(bbox.width)} x {int(bbox.height)}",
-                    "Halo (L,B,R,T DBU)": str(comp.halo) if comp.halo else "None",
-                },
-            }
+        effective_status = "UNPLACED" if is_unplaced else comp.status
+        if effective_status == "UNPLACED":
+            status_code = 3.0
+        elif std:
+            status_code = _STDCELL_STATUS_CODE
+        else:
+            status_code = _MACRO_STATUS_CODES.get(effective_status.upper(), 0.0)
+
+        comp_bin_buf.extend(
+            _COMP_STRUCT.pack(
+                float(bbox.x0),
+                float(bbox.y0),
+                float(bbox.x1),
+                float(bbox.y1),
+                status_code,
+                float(cx_corner),
+                float(cy_corner),
+                1.0 if std else 0.0,
+            )
         )
+
+        if std and not is_unplaced:
+            cx, cy = bbox.center
+            ix = int((cx - die_bbox.x0) / die_w * _DENSITY_NX)
+            iy = int((cy - die_bbox.y0) / die_h * _DENSITY_NY)
+            ix = max(0, min(_DENSITY_NX - 1, ix))
+            iy = max(0, min(_DENSITY_NY - 1, iy))
+            density_counts[iy * _DENSITY_NX + ix] += 1
+
+        if include_all_components or not std:
+            components_out.append(
+                {
+                    "inst": comp.inst,
+                    "short_inst": os.path.basename(comp.inst),
+                    "cell": comp.cell,
+                    "macro_class": m.macro_class if m else "UNKNOWN",
+                    "is_stdcell": std,
+                    "status": effective_status,
+                    "orient": comp.orient,
+                    "bbox": _rect_dict(bbox),
+                    "pin1_corner": [cx_corner, cy_corner],
+                    "halo": list(comp.halo) if comp.halo else None,
+                    "details": {
+                        "Type": "Standard Cell" if std else "Macro / Block",
+                        "Instance": comp.inst,
+                        "Cell": comp.cell,
+                        "Class": m.macro_class if m else "UNKNOWN (Missing LEF)",
+                        "Status": comp.status,
+                        "Orientation": comp.orient,
+                        "Position (DBU)": f"({int(bbox.x0)}, {int(bbox.y0)})" if not is_unplaced else "UNPLACED",
+                        "Position (um)": f"({bbox.x0 / units:.3f}, {bbox.y0 / units:.3f})" if not is_unplaced else "UNPLACED",
+                        "Size (um)": f"{bbox.width / units:.3f} x {bbox.height / units:.3f}",
+                        "Size (DBU)": f"{int(bbox.width)} x {int(bbox.height)}",
+                        "Halo (L,B,R,T DBU)": str(comp.halo) if comp.halo else "None",
+                    },
+                }
+            )
 
         if comp.halo and not is_unplaced:
             hb = bbox.expanded(*comp.halo)
@@ -152,6 +231,10 @@ def serialize_floorplan(
         _emit_component(comp, bbox, False)
     for comp, bbox in unplaced_boxes:
         _emit_component(comp, bbox, True)
+
+    comp_bin_bytes = bytes(comp_bin_buf)
+    scene_id = hashlib.sha256(comp_bin_bytes).hexdigest()[:16]
+    _store_scene_binary(scene_id, comp_bin_bytes)
 
     pins_out: list[dict[str, Any]] = []
     pin_rects_out: list[dict[str, Any]] = []
@@ -244,6 +327,52 @@ def serialize_floorplan(
         if len(pts) >= 2:
             nets_out.append({"name": net.name, "points": pts, "endpoints": endpoints})
 
+    routed_nets_out: list[dict[str, Any]] = []
+    for net in def_data.nets:
+        if len(routed_nets_out) >= _MAX_ROUTED_SHAPES:
+            break
+        for lr in net.shapes:
+            if len(routed_nets_out) >= _MAX_ROUTED_SHAPES:
+                break
+            seen_layers.add(lr.layer)
+            routed_nets_out.append({"layer": lr.layer, "rect": _rect_dict(lr.rect)})
+
+    raw_track_count = sum(max(t.num_tracks, 0) for t in def_data.tracks)
+    track_stride = math.ceil(raw_track_count / _MAX_TRACK_LINES) if raw_track_count > _MAX_TRACK_LINES else 1
+    tracks_out: list[dict[str, Any]] = []
+    for t in def_data.tracks:
+        if len(tracks_out) >= _MAX_TRACK_LINES:
+            break
+        direction = (t.direction or "").upper()
+        layers_list = list(t.layers)
+        num = max(t.num_tracks, 0)
+        for i in range(0, num, track_stride):
+            if len(tracks_out) >= _MAX_TRACK_LINES:
+                break
+            pos = float(t.start + i * t.step)
+            if direction == "X":
+                tracks_out.append(
+                    {
+                        "direction": t.direction,
+                        "x0": pos,
+                        "y0": float(die_bbox.y0),
+                        "x1": pos,
+                        "y1": float(die_bbox.y1),
+                        "layers": layers_list,
+                    }
+                )
+            elif direction == "Y":
+                tracks_out.append(
+                    {
+                        "direction": t.direction,
+                        "x0": float(die_bbox.x0),
+                        "y0": pos,
+                        "x1": float(die_bbox.x1),
+                        "y1": pos,
+                        "layers": layers_list,
+                    }
+                )
+
     full_bounds = {
         "x0": min(all_x),
         "y0": min(all_y),
@@ -252,14 +381,25 @@ def serialize_floorplan(
     }
     die_bounds = _rect_dict(die_bbox)
     layer_colors = {lay: metal_color(lay) for lay in sorted(seen_layers)}
+    density_grid = {
+        "nx": _DENSITY_NX,
+        "ny": _DENSITY_NY,
+        "bounds": die_bounds,
+        "counts": density_counts,
+        "max_count": max(density_counts) if density_counts else 0,
+    }
 
     return {
+        "scene_id": scene_id,
+        "binary_url": f"/api/scene/{scene_id}.bin",
+        "component_count": total_components,
         "design": def_data.design or "Unnamed",
         "units": units,
         "die_polygon": die_poly,
         "die_bounds": die_bounds,
         "full_bounds": full_bounds,
         "components": components_out,
+        "density_grid": density_grid,
         "halos": halos_out,
         "macro_pins": macro_pins_out,
         "macro_obs": macro_obs_out,
@@ -268,7 +408,9 @@ def serialize_floorplan(
         "rows": rows_out,
         "regions": regions_out,
         "blockages": blockages_out,
+        "tracks": tracks_out,
         "specialnets": specialnets_out,
+        "routed_nets": routed_nets_out,
         "nets": nets_out,
         "available_layers": sorted(seen_layers),
         "layer_colors": layer_colors,
@@ -344,6 +486,7 @@ class FloorplanRequestHandler(BaseHTTPRequestHandler):
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
 
@@ -357,6 +500,22 @@ class FloorplanRequestHandler(BaseHTTPRequestHandler):
             return
         if parsed.path == "/api/health":
             self._send_json({"status": "ok"})
+            return
+        if parsed.path.startswith("/api/scene/") and parsed.path.endswith(".bin"):
+            scene_id = parsed.path[len("/api/scene/") : -len(".bin")]
+            if not scene_id or "/" in scene_id:
+                self._send_json({"error": "Scene not found."}, status=HTTPStatus.NOT_FOUND)
+                return
+            data = get_scene_binary(scene_id)
+            if data is None:
+                self._send_json({"error": "Scene not found."}, status=HTTPStatus.NOT_FOUND)
+                return
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "public, max-age=3600, immutable")
+            self.end_headers()
+            self.wfile.write(data)
             return
         if parsed.path == "/api/samples":
             samples = _discover_samples()
