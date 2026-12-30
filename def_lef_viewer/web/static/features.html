@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Features &amp; Architecture — DEF/LEF Floorplan Viewer</title>
+  <link rel="stylesheet" href="/landing.css" />
+</head>
+<body>
+  <div class="bg-grid" aria-hidden="true"></div>
+
+  <header class="nav">
+    <div class="container nav-inner">
+      <a href="/" class="brand">
+        <span class="brand-mark"></span>
+        <span>DEF/LEF <strong>Floorplan Viewer</strong></span>
+      </a>
+      <nav id="navLinks" class="nav-links">
+        <a href="/" data-route="/">Home</a>
+        <a href="/features" data-route="/features">Features</a>
+        <a href="/benchmarks" data-route="/benchmarks">Benchmarks</a>
+        <a href="/docs" data-route="/docs">Docs &amp; Hooks</a>
+        <a href="https://github.com/RAMA-L7/DEF_LEF_Viewer" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+      <div class="nav-actions">
+        <a href="/app" class="btn btn-primary btn-sm">Launch Viewer →</a>
+        <button type="button" id="menuBtn" class="menu-btn" aria-label="Toggle menu">☰</button>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="page-hero">
+      <div class="container">
+        <span class="eyebrow">Architecture &amp; Capabilities</span>
+        <h1>Engineered for Real Silicon Scale</h1>
+        <p>From streaming gzip DEF/LEF parsing to GPU-accelerated WebGL2 instancing and deterministic sweep-line QA checks.</p>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="eyebrow">End-to-End Pipeline</span>
+          <h2>Zero-overhead binary data path</h2>
+        </div>
+        <div class="arch-strip reveal">
+          <div class="arch-node">
+            <strong>1. Streaming Parser</strong>
+            <span>Plain &amp; <code>.gz</code> multi-LEF / DEF line-by-line</span>
+          </div>
+          <div class="arch-node">
+            <strong>2. Geometry Model</strong>
+            <span>8 orientations, LEF <code>ORIGIN</code>, rectilinear dies</span>
+          </div>
+          <div class="arch-node">
+            <strong>3. Vectorized QA</strong>
+            <span><code>numpy</code> sweep-line, deterministic JSON</span>
+          </div>
+          <div class="arch-node">
+            <strong>4. Binary Packer</strong>
+            <span>32 B/inst <code>Float32Array</code> LRU cache</span>
+          </div>
+          <div class="arch-node">
+            <strong>5. WebGL2 + HUD</strong>
+            <span>Instanced shaders + Canvas 2D overlay</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="eyebrow">Core Capabilities</span>
+          <h2>Built for day-to-day physical design reviews</h2>
+        </div>
+        <div class="grid-3 reveal">
+          <article class="card">
+            <div class="card-icon cyan">GPU</div>
+            <h3>WebGL2 Instanced Engine</h3>
+            <p>Renders 900K+ components via <code>gl.drawArraysInstanced</code> with GPU pan/zoom uniforms and automatic Canvas 2D fallback.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon green">EDA</div>
+            <h3>Full IEEE DEF/LEF</h3>
+            <p>Parses <code>DIEAREA</code> polygons, <code>COMPONENTS</code>, <code>HALO</code>, multi-<code>PORT</code> pins, <code>ROWS</code>, <code>TRACKS</code>, <code>GCELLGRID</code>, <code>VIAS</code>, <code>BLOCKAGES</code>, <code>REGIONS</code>, <code>NETS</code>, and <code>SPECIALNETS</code>.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon amber">QA</div>
+            <h3>Automated Pre-PnR QA</h3>
+            <p>Flags <code>OVERLAP</code>, summarized <code>STDCELL_OVERLAP</code>, <code>HALO_VIOLATION</code>, <code>BLOCKAGE_VIOLATION</code>, <code>OUT_OF_DIE</code>, <code>PIN_OUT_OF_DIE</code>, and <code>MISSING_LEF</code>.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon purple">µm</div>
+            <h3>Snapped Channel Ruler</h3>
+            <p>Measures exact <code>Δx</code>, <code>Δy</code>, and Euclidean distance in µm and DBU with pin-center and corner-priority snapping.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon blue">M10</div>
+            <h3>Layer &amp; Heatmap Controls</h3>
+            <p>Toggle semantic layers, individual metal layers (<code>M1</code>–<code>M10</code>), macro LEF <code>PIN</code>/<code>OBS</code>, routed wires, tracks, and 32×32 stdcell density heatmaps.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon rose">CI</div>
+            <h3>Headless CI Gate</h3>
+            <p>Run <code>--check --strict --summary --export</code> in Makefiles or GitHub Actions to block bad floorplans automatically.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="section-head reveal">
+          <span class="eyebrow">Why Teams Adopt It</span>
+          <h2>Side-by-side comparison</h2>
+        </div>
+        <div class="table-wrap reveal">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th>DEF/LEF Floorplan Viewer</th>
+                <th>Commercial PnR GUI</th>
+                <th>Basic Static Script</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>EDA License Cost</td>
+                <td class="yes">Free (MIT)</td>
+                <td class="no">Expensive seat</td>
+                <td class="yes">Free</td>
+              </tr>
+              <tr>
+                <td>Browser / Remote Review</td>
+                <td class="yes">Yes (WebGL2)</td>
+                <td class="no">X11 / VNC required</td>
+                <td class="no">PNG only</td>
+              </tr>
+              <tr>
+                <td>900K+ Instance Scale</td>
+                <td class="yes">Yes (32 B/inst binary)</td>
+                <td class="yes">Yes</td>
+                <td class="no">Freezes / OOM</td>
+              </tr>
+              <tr>
+                <td>Deterministic CI Gate</td>
+                <td class="yes">Yes (<code>--check --strict</code>)</td>
+                <td class="no">Heavy TCL session</td>
+                <td class="no">Manual</td>
+              </tr>
+              <tr>
+                <td>OpenROAD / Innovus / ICC2 Hooks</td>
+                <td class="yes">Included</td>
+                <td class="no">Vendor-locked</td>
+                <td class="no">None</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div><strong>DEF/LEF Floorplan Viewer</strong> • MIT License</div>
+      <div class="footer-links">
+        <a href="/">Home</a>
+        <a href="/benchmarks">Benchmarks</a>
+        <a href="/docs">Docs</a>
+        <a href="/app">Live Viewer</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="/site.js"></script>
+</body>
+</html>

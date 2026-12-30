@@ -511,10 +511,19 @@ class FloorplanRequestHandler(BaseHTTPRequestHandler):
         if parsed.path == "/":
             self._send_file(STATIC_DIR / "landing.html")
             return
+        if parsed.path in ("/features", "/features.html"):
+            self._send_file(STATIC_DIR / "features.html")
+            return
+        if parsed.path in ("/benchmarks", "/benchmarks.html"):
+            self._send_file(STATIC_DIR / "benchmarks.html")
+            return
+        if parsed.path in ("/docs", "/docs.html"):
+            self._send_file(STATIC_DIR / "docs.html")
+            return
         if parsed.path in ("/app", "/viewer", "/index.html"):
             self._send_file(STATIC_DIR / "index.html")
             return
-        if parsed.path in ("/styles.css", "/app.js", "/landing.css"):
+        if parsed.path in ("/styles.css", "/app.js", "/landing.css", "/site.js"):
             self._send_file(STATIC_DIR / parsed.path.lstrip("/"))
             return
         if parsed.path == "/api/health":
