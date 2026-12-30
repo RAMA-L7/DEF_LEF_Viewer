@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "def-lef-viewer"
-version = "0.2.0"
+version = "1.0.0"
 description = "Interactive VLSI DEF/LEF floorplan viewer and physical design QA checker"
 readme = "README.md"
 license = { file = "LICENSE" }

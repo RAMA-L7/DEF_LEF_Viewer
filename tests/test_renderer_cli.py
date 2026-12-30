@@ -106,10 +106,16 @@ def test_headless_cli_export_summary_and_check(tmp_path: Path) -> None:
 
 
 def test_gui_interactions_zoom_pan_ruler_and_search() -> None:
-    app = DefLefViewerApp(
-        def_path=str(ROOT / "Def_L 1.txt"),
-        lef_paths=[str(ROOT / "LEF_2MACRO1 1.txt")],
-    )
+    import tkinter as tk
+    import pytest
+
+    try:
+        app = DefLefViewerApp(
+            def_path=str(ROOT / "Def_L 1.txt"),
+            lef_paths=[str(ROOT / "LEF_2MACRO1 1.txt")],
+        )
+    except tk.TclError as exc:
+        pytest.skip(f"Tkinter display unavailable: {exc}")
     try:
         app.update_idletasks()
         assert app.scene is not None
