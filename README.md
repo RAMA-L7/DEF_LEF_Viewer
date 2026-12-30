@@ -120,6 +120,16 @@ python viewer.py --def DEF_MACRO1.txt --lef "LEF_2MACRO1 1.txt" --export floorpl
 
 - `--check` prints the floorplan summary and exits with code `1` if any `ERROR` issues are found (`--strict` also fails on `WARNING` issues).
 - `--summary -` prints the JSON metrics and QA issues directly to stdout.
+- `--diff <after.def>` compares `--def <before.def>` against `<after.def>` using `--lef ...` and emits a JSON floorplan diff (moved macros, orientation flips, pin deltas, and utilization delta) to stdout or `--summary <path>`.
+- `--guide <file.guide>` parses a routing `.guide` file and prints a congestion summary (JSON/text).
+
+### Web Server Hardening Environment Variables
+
+| Variable | Purpose |
+|----------|---------|
+| `DEF_LEF_MAX_UPLOAD_MB` | Maximum allowed upload size in MB for `POST /api/analyze` and `POST /api/diff` (returns HTTP `413` when exceeded). |
+| `DEF_LEF_API_TOKEN` | Optional API token; when set, protected endpoints require a matching token (returns HTTP `401` when missing or invalid). |
+| `DEF_LEF_RATE_LIMIT` | Optional per-client request rate limit for API endpoints. |
 
 ---
 

@@ -12,6 +12,18 @@
   const snapCheck = document.getElementById("snapCheck");
   const fitDieBtn = document.getElementById("fitDieBtn");
   const resetBtn = document.getElementById("resetBtn");
+  const diffBtn = document.getElementById("diffBtn");
+  const diffModal = document.getElementById("diffModal");
+  const closeDiffBtn = document.getElementById("closeDiffBtn");
+  const diffDoneBtn = document.getElementById("diffDoneBtn");
+  const diffForm = document.getElementById("diffForm");
+  const diffBeforeInput = document.getElementById("diffBeforeInput");
+  const diffAfterInput = document.getElementById("diffAfterInput");
+  const diffLefInput = document.getElementById("diffLefInput");
+  const runDiffBtn = document.getElementById("runDiffBtn");
+  const diffStatus = document.getElementById("diffStatus");
+  const diffError = document.getElementById("diffError");
+  const diffResults = document.getElementById("diffResults");
   const exportPngBtn = document.getElementById("exportPngBtn");
   const quickstartBtn = document.getElementById("quickstartBtn");
   const quickstartModal = document.getElementById("quickstartModal");
@@ -32,6 +44,7 @@
   const statusBar = document.getElementById("statusBar");
   const errorBanner = document.getElementById("errorBanner");
   const loadingOverlay = document.getElementById("loadingOverlay");
+  const loadingProgressBar = document.getElementById("loadingProgressBar");
   const loadingLabel = document.getElementById("loadingLabel");
 
   let data = null;
@@ -427,6 +440,143 @@
     });
   }
 
+  // Diff DEFs modal
+  function openDiffModal() {
+    if (diffModal) diffModal.classList.remove("hidden");
+  }
+  function closeDiffModal() {
+    if (diffModal) diffModal.classList.add("hidden");
+  }
+  if (diffBtn) diffBtn.addEventListener("click", openDiffModal);
+  if (closeDiffBtn) closeDiffBtn.addEventListener("click", closeDiffModal);
+  if (diffDoneBtn) diffDoneBtn.addEventListener("click", closeDiffModal);
+  if (diffModal) {
+    diffModal.addEventListener("click", (e) => {
+      if (e.target === diffModal) closeDiffModal();
+    });
+  }
+
+  function escapeHtml(val) {
+    return String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function formatSigned(val, decimals = 2, suffix = "") {
+    if (typeof val !== "number" || Number.isNaN(val)) return String(val ?? "0");
+    const sign = val > 0 ? "+" : "";
+    return `${sign}${val.toFixed(decimals)}${suffix}`;
+  }
+
+  function renderDiffResults(payload) {
+    if (!diffResults) return;
+    const summary = payload.summary || payload;
+    const movedList = Array.isArray(payload.moved_macros)
+      ? payload.moved_macros
+      : (Array.isArray(payload.moved) ? payload.moved : []);
+    const flippedList = Array.isArray(payload.orientation_flips)
+      ? payload.orientation_flips
+      : (Array.isArray(payload.flipped_macros) ? payload.flipped_macros : []);
+
+    const movedCount = summary.moved_count ?? summary.moved_macros_count ?? movedList.length;
+    const flipCount = summary.orientation_flip_count ?? summary.orientation_flips_count ?? summary.flipped_count ?? flippedList.length;
+
+    let pinDelta = summary.pin_delta ?? payload.pin_delta;
+    if (pinDelta === undefined && payload.pins && typeof payload.pins === "object") {
+      pinDelta = payload.pins.delta ?? payload.pins.count_delta;
+    }
+    if (pinDelta === undefined) pinDelta = 0;
+
+    let utilDelta = summary.utilization_delta_pct ?? summary.util_delta_pct ?? payload.utilization_delta_pct ?? payload.util_delta_pct;
+    if (utilDelta === undefined && payload.metrics && typeof payload.metrics === "object") {
+      utilDelta = payload.metrics.macro_utilization_delta_pct ?? payload.metrics.utilization_delta_pct;
+    }
+    const utilDisplay = typeof utilDelta === "number" ? formatSigned(utilDelta, 2, "%") : String(utilDelta ?? "0.00%");
+    const pinDisplay = typeof pinDelta === "number" ? formatSigned(pinDelta, 0, "") : String(pinDelta);
+
+    const cardsHtml = [
+      ["Moved Macros", movedCount],
+      ["Orientation Flips", flipCount],
+      ["Pin Delta", pinDisplay],
+      ["Utilization Delta", utilDisplay],
+    ].map(([lbl, val]) => `<div class="metric-card"><div class="metric-label">${escapeHtml(lbl)}</div><div class="metric-val">${escapeHtml(val)}</div></div>`).join("");
+
+    let html = `<div class="diff-metrics-grid">${cardsHtml}</div>`;
+
+    if (movedList.length) {
+      const rows = movedList.slice(0, 100).map((item) => {
+        const name = item.inst || item.name || "-";
+        const dx = item.dx_um !== undefined ? `${formatSigned(Number(item.dx_um), 3)} um` : (item.dx_dbu !== undefined ? `${formatSigned(Number(item.dx_dbu), 0)} DBU` : "-");
+        const dy = item.dy_um !== undefined ? `${formatSigned(Number(item.dy_um), 3)} um` : (item.dy_dbu !== undefined ? `${formatSigned(Number(item.dy_dbu), 0)} DBU` : "-");
+        const orient = item.before_orient && item.after_orient && item.before_orient !== item.after_orient
+          ? `${item.before_orient} -> ${item.after_orient}`
+          : (item.orient || "-");
+        return `<tr><td>${escapeHtml(name)}</td><td>${escapeHtml(dx)}</td><td>${escapeHtml(dy)}</td><td>${escapeHtml(orient)}</td></tr>`;
+      }).join("");
+      html += `<div class="section-title">Moved Macros (${movedList.length}${movedList.length > 100 ? ", showing first 100" : ""})</div>`
+        + `<div class="diff-table-wrap"><table class="diff-table"><thead><tr><th>Instance</th><th>dX</th><th>dY</th><th>Orientation</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    } else if (movedCount === 0 && flipCount === 0) {
+      html += `<div class="diff-empty">No moved macros or orientation flips detected.</div>`;
+    }
+
+    if (flippedList.length) {
+      const frows = flippedList.slice(0, 100).map((item) => {
+        const name = item.inst || item.name || "-";
+        const before = item.before_orient || item.before || "-";
+        const after = item.after_orient || item.after || "-";
+        return `<tr><td>${escapeHtml(name)}</td><td>${escapeHtml(before)}</td><td>${escapeHtml(after)}</td></tr>`;
+      }).join("");
+      html += `<div class="section-title">Orientation Flips (${flippedList.length}${flippedList.length > 100 ? ", showing first 100" : ""})</div>`
+        + `<div class="diff-table-wrap"><table class="diff-table"><thead><tr><th>Instance</th><th>Before</th><th>After</th></tr></thead><tbody>${frows}</tbody></table></div>`;
+    }
+
+    diffResults.innerHTML = html;
+    diffResults.classList.remove("hidden");
+  }
+
+  if (diffForm) {
+    diffForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!diffBeforeInput.files.length || !diffAfterInput.files.length || !diffLefInput.files.length) {
+        if (diffError) {
+          diffError.textContent = "Please select Before DEF, After DEF, and at least one LEF file.";
+          diffError.classList.remove("hidden");
+        }
+        return;
+      }
+      if (diffError) diffError.classList.add("hidden");
+      if (diffResults) diffResults.classList.add("hidden");
+      if (diffStatus) diffStatus.textContent = "Comparing floorplans...";
+      if (runDiffBtn) runDiffBtn.disabled = true;
+
+      const fd = new FormData();
+      fd.append("before_def", diffBeforeInput.files[0]);
+      fd.append("after_def", diffAfterInput.files[0]);
+      for (const f of diffLefInput.files) fd.append("lef_files", f);
+
+      try {
+        const res = await fetch("/api/diff", { method: "POST", body: fd });
+        const payload = await res.json();
+        if (!res.ok || payload.error) {
+          throw new Error(payload.error || `Diff failed (HTTP ${res.status})`);
+        }
+        renderDiffResults(payload);
+        if (diffStatus) diffStatus.textContent = "Done";
+      } catch (err) {
+        if (diffError) {
+          diffError.textContent = String(err.message || err);
+          diffError.classList.remove("hidden");
+        }
+        if (diffStatus) diffStatus.textContent = "";
+      } finally {
+        if (runDiffBtn) runDiffBtn.disabled = false;
+      }
+    });
+  }
+
   function showError(msg) {
     if (!msg) {
       errorBanner.classList.add("hidden");
@@ -437,14 +587,64 @@
     }
   }
 
-  function setLoading(active, msg = "Loading floorplan...") {
+  function setLoading(active, msg = "Loading floorplan...", pct = null) {
     if (!loadingOverlay) return;
     if (active) {
       if (loadingLabel) loadingLabel.textContent = msg;
+      if (loadingProgressBar) {
+        if (typeof pct === "number" && !Number.isNaN(pct)) {
+          const clamped = Math.max(0, Math.min(100, pct));
+          loadingProgressBar.classList.add("determinate");
+          loadingProgressBar.style.width = `${clamped}%`;
+        } else {
+          loadingProgressBar.classList.remove("determinate");
+          loadingProgressBar.style.width = "";
+        }
+      }
       loadingOverlay.classList.remove("hidden");
     } else {
+      if (loadingProgressBar) {
+        loadingProgressBar.classList.remove("determinate");
+        loadingProgressBar.style.width = "";
+      }
       loadingOverlay.classList.add("hidden");
     }
+  }
+
+  function makeJobId() {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID().replace(/-/g, "").slice(0, 16);
+    }
+    return Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  }
+
+  function startProgressPolling(jobId) {
+    let stopped = false;
+    const poll = async () => {
+      if (stopped) return;
+      try {
+        const res = await fetch(`/api/progress/${encodeURIComponent(jobId)}`, { cache: "no-store" });
+        if (!res.ok || stopped) return;
+        const p = await res.json();
+        const phase = p.phase || p.stage || p.message || "Analyzing DEF/LEF...";
+        let pct = null;
+        if (typeof p.percent === "number") pct = p.percent;
+        else if (typeof p.pct === "number") pct = p.pct;
+        else if (typeof p.progress === "number") pct = p.progress <= 1 ? p.progress * 100 : p.progress;
+        setLoading(true, phase, pct);
+        if (p.done || p.status === "done" || p.status === "error") {
+          stopped = true;
+          clearInterval(timer);
+        }
+      } catch (_err) {
+        // Ignore transient polling failures
+      }
+    };
+    const timer = setInterval(poll, 350);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
   }
 
   function resizeCanvas() {
@@ -1204,15 +1404,25 @@
     const fd = new FormData();
     fd.append("def_file", defInput.files[0]);
     for (const f of lefInput.files) fd.append("lef_files", f);
+    const jobId = makeJobId();
     statusBar.textContent = "Uploading and analyzing DEF/LEF...";
-    setLoading(true, "Uploading and analyzing DEF/LEF...");
+    setLoading(true, "Uploading DEF/LEF...", 5);
+    const stopPolling = startProgressPolling(jobId);
     try {
-      const res = await fetch("/api/analyze", { method: "POST", body: fd });
+      const res = await fetch(`/api/analyze?job_id=${encodeURIComponent(jobId)}`, {
+        method: "POST",
+        body: fd,
+      });
       const payload = await res.json();
+      if (!res.ok && !payload.error) {
+        throw new Error(`Analyze failed (HTTP ${res.status})`);
+      }
       applyFloorplanData(payload);
     } catch (err) {
       setLoading(false);
       showError(String(err));
+    } finally {
+      stopPolling();
     }
   });
 
@@ -1587,6 +1797,10 @@
   canvas.addEventListener("touchcancel", handleTouchEnd, { passive: false });
 
   window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && diffModal && !diffModal.classList.contains("hidden")) {
+      closeDiffModal();
+      return;
+    }
     if (e.key === "Escape" && quickstartModal && !quickstartModal.classList.contains("hidden")) {
       closeQuickstart();
       return;

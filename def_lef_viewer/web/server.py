@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import math
 import mimetypes
@@ -10,8 +11,9 @@ import os
 import struct
 import tempfile
 import threading
+import time
 import webbrowser
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from email.parser import BytesParser
 from email.policy import default as email_default
 from http import HTTPStatus
@@ -60,6 +62,98 @@ _MAX_TRACK_LINES = 2000
 _MAX_ROUTED_SHAPES = 5000
 _DENSITY_NX = 32
 _DENSITY_NY = 32
+
+_ALLOWED_VENDOR_FILES = frozenset({"three.module.js", "three.core.js"})
+_PROGRESS_MAX = 64
+_PROGRESS: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_PROGRESS_LOCK = threading.Lock()
+
+_RATE_LIMIT_WINDOW_SEC = 60.0
+_RATE_LIMIT_BUCKETS: dict[str, deque[float]] = {}
+_RATE_LIMIT_LOCK = threading.Lock()
+
+_STAGE_PERCENT: dict[str, int] = {
+    "uploading": 10,
+    "parsing_lef": 30,
+    "parsing_def": 55,
+    "running_qa": 75,
+    "packing_binary": 90,
+    "done": 100,
+    "error": 100,
+}
+
+
+def _get_max_upload_bytes() -> int:
+    raw = os.environ.get("DEF_LEF_MAX_UPLOAD_MB", "250").strip()
+    try:
+        mb = float(raw) if raw else 250.0
+    except ValueError:
+        mb = 250.0
+    return max(1, int(mb * 1024 * 1024))
+
+
+def _get_rate_limit() -> int:
+    raw = os.environ.get("DEF_LEF_RATE_LIMIT", "30").strip()
+    try:
+        limit = int(raw) if raw else 30
+    except ValueError:
+        limit = 30
+    return max(1, limit)
+
+
+def _is_safe_token(value: str) -> bool:
+    return bool(value) and ".." not in value and "/" not in value and "\\" not in value
+
+
+def _set_progress(
+    job_id: Optional[str],
+    stage: str,
+    message: str = "",
+    percent: Optional[int] = None,
+    error: Optional[str] = None,
+) -> None:
+    if not job_id or not _is_safe_token(job_id):
+        return
+    entry: dict[str, Any] = {
+        "job_id": job_id,
+        "stage": stage,
+        "percent": _STAGE_PERCENT.get(stage, 0) if percent is None else percent,
+        "message": message,
+        "updated_at": time.time(),
+    }
+    if error is not None:
+        entry["error"] = error
+    with _PROGRESS_LOCK:
+        if job_id in _PROGRESS:
+            _PROGRESS.move_to_end(job_id)
+        _PROGRESS[job_id] = entry
+        while len(_PROGRESS) > _PROGRESS_MAX:
+            _PROGRESS.popitem(last=False)
+
+
+def get_progress(job_id: str) -> Optional[dict[str, Any]]:
+    """Return the latest progress snapshot for a given job_id, or None."""
+    with _PROGRESS_LOCK:
+        entry = _PROGRESS.get(job_id)
+        return dict(entry) if entry is not None else None
+
+
+def _check_rate_limit(client_ip: str) -> bool:
+    """Return True if the request is allowed under the sliding-window per-IP limit."""
+    limit = _get_rate_limit()
+    now = time.monotonic()
+    cutoff = now - _RATE_LIMIT_WINDOW_SEC
+    with _RATE_LIMIT_LOCK:
+        bucket = _RATE_LIMIT_BUCKETS.get(client_ip)
+        if bucket is None:
+            bucket = deque()
+            _RATE_LIMIT_BUCKETS[client_ip] = bucket
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if len(bucket) >= limit:
+            return False
+        bucket.append(now)
+        return True
 
 
 def _store_scene_binary(scene_id: str, data: bytes) -> None:
@@ -465,25 +559,32 @@ def _discover_samples() -> dict[str, dict[str, Any]]:
     return samples
 
 
-def _parse_multipart(content_type: str, body: bytes) -> tuple[Optional[tuple[str, bytes]], list[tuple[str, bytes]]]:
-    """Parse multipart/form-data using stdlib email parser (Python 3.12+ safe)."""
+def _parse_multipart_fields(content_type: str, body: bytes) -> dict[str, list[tuple[str, bytes]]]:
+    """Parse multipart/form-data into field_name -> list of (filename, data) pairs."""
     header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("utf-8")
     msg = BytesParser(policy=email_default).parsebytes(header_bytes + body)
     if not msg.is_multipart():
         raise ValueError("Expected multipart/form-data payload.")
 
-    def_item: Optional[tuple[str, bytes]] = None
-    lef_items: list[tuple[str, bytes]] = []
+    fields: dict[str, list[tuple[str, bytes]]] = {}
     for part in msg.iter_parts():
         field_name = part.get_param("name", header="content-disposition")
+        if not field_name:
+            continue
         filename = part.get_filename() or "upload.txt"
         data = part.get_payload(decode=True) or b""
         if not data:
             continue
-        if field_name == "def_file":
-            def_item = (filename, data)
-        elif field_name == "lef_files":
-            lef_items.append((filename, data))
+        fields.setdefault(field_name, []).append((filename, data))
+    return fields
+
+
+def _parse_multipart(content_type: str, body: bytes) -> tuple[Optional[tuple[str, bytes]], list[tuple[str, bytes]]]:
+    """Parse multipart/form-data using stdlib email parser (Python 3.12+ safe)."""
+    fields = _parse_multipart_fields(content_type, body)
+    def_items = fields.get("def_file") or []
+    def_item: Optional[tuple[str, bytes]] = def_items[-1] if def_items else None
+    lef_items: list[tuple[str, bytes]] = fields.get("lef_files") or []
     return (def_item, lef_items)
 
 
@@ -502,16 +603,24 @@ class FloorplanRequestHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def _send_file(self, path: Path, cache_control: str = "no-store") -> None:
+    def _send_file(
+        self,
+        path: Path,
+        cache_control: str = "no-store",
+        content_type_override: Optional[str] = None,
+    ) -> None:
         if not path.is_file():
             self.send_error(HTTPStatus.NOT_FOUND, "Not found")
             return
-        ctype, _ = mimetypes.guess_type(str(path))
-        ctype = ctype or "application/octet-stream"
-        if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml"):
-            content_type = f"{ctype}; charset=utf-8"
+        if content_type_override is not None:
+            content_type = content_type_override
         else:
-            content_type = ctype
+            ctype, _ = mimetypes.guess_type(str(path))
+            ctype = ctype or "application/octet-stream"
+            if ctype.startswith("text/") or ctype in ("application/javascript", "application/json", "image/svg+xml"):
+                content_type = f"{ctype}; charset=utf-8"
+            else:
+                content_type = ctype
         data = path.read_bytes()
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", content_type)
@@ -519,6 +628,47 @@ class FloorplanRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", cache_control)
         self.end_headers()
         self.wfile.write(data)
+
+    def _is_authorized(self) -> bool:
+        expected = os.environ.get("DEF_LEF_API_TOKEN", "")
+        if not expected:
+            return True
+        token = self.headers.get("X-API-Token", "")
+        if not token:
+            auth_header = self.headers.get("Authorization", "")
+            if auth_header.startswith("Bearer "):
+                token = auth_header[len("Bearer ") :].strip()
+        return bool(token) and hmac.compare_digest(token, expected)
+
+    def _check_post_guards(self) -> bool:
+        if not self._is_authorized():
+            self._send_json({"error": "Unauthorized: invalid or missing API token."}, status=HTTPStatus.UNAUTHORIZED)
+            return False
+        client_ip = self.client_address[0] if self.client_address else "unknown"
+        if not _check_rate_limit(client_ip):
+            self._send_json({"error": "Rate limit exceeded. Please try again later."}, status=HTTPStatus.TOO_MANY_REQUESTS)
+            return False
+        return True
+
+    def _read_bounded_body(self) -> Optional[bytes]:
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            length = int(raw_len)
+        except ValueError:
+            self._send_json({"error": "Invalid Content-Length header."}, status=HTTPStatus.BAD_REQUEST)
+            return None
+        if length <= 0:
+            self._send_json({"error": "Empty request body."}, status=HTTPStatus.BAD_REQUEST)
+            return None
+        max_bytes = _get_max_upload_bytes()
+        if length > max_bytes:
+            max_mb = max_bytes // (1024 * 1024)
+            self._send_json(
+                {"error": f"Upload exceeds maximum allowed size of {max_mb} MB."},
+                status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+            )
+            return None
+        return self.rfile.read(length)
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
@@ -540,15 +690,37 @@ class FloorplanRequestHandler(BaseHTTPRequestHandler):
         if parsed.path in ("/styles.css", "/app.js", "/landing.css", "/site.js"):
             self._send_file(STATIC_DIR / parsed.path.lstrip("/"))
             return
+        if parsed.path.startswith("/vendor/"):
+            filename = parsed.path[len("/vendor/") :]
+            if not _is_safe_token(filename) or filename not in _ALLOWED_VENDOR_FILES:
+                self.send_error(HTTPStatus.NOT_FOUND, "Not found")
+                return
+            self._send_file(
+                STATIC_DIR / "vendor" / filename,
+                cache_control="public, max-age=3600",
+                content_type_override="application/javascript; charset=utf-8",
+            )
+            return
         if parsed.path.startswith("/img/") and parsed.path.endswith(".png"):
             filename = parsed.path[len("/img/") :]
-            if not filename or ".." in filename or "/" in filename or "\\" in filename:
+            if not _is_safe_token(filename):
                 self.send_error(HTTPStatus.NOT_FOUND, "Not found")
                 return
             self._send_file(STATIC_DIR / "img" / filename, cache_control="public, max-age=3600")
             return
         if parsed.path == "/api/health":
             self._send_json({"status": "ok"})
+            return
+        if parsed.path.startswith("/api/progress/"):
+            job_id = parsed.path[len("/api/progress/") :]
+            if not _is_safe_token(job_id):
+                self._send_json({"error": "Invalid job_id."}, status=HTTPStatus.NOT_FOUND)
+                return
+            entry = get_progress(job_id)
+            if entry is None:
+                self._send_json({"error": "Job not found."}, status=HTTPStatus.NOT_FOUND)
+                return
+            self._send_json(entry)
             return
         if parsed.path.startswith("/api/scene/") and parsed.path.endswith(".bin"):
             scene_id = parsed.path[len("/api/scene/") : -len(".bin")]
@@ -618,23 +790,35 @@ class FloorplanRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
-        if parsed.path != "/api/analyze":
-            self.send_error(HTTPStatus.NOT_FOUND, "Not found")
+        if parsed.path == "/api/analyze":
+            self._handle_analyze(parsed)
+            return
+        if parsed.path == "/api/diff":
+            self._handle_diff()
+            return
+        self.send_error(HTTPStatus.NOT_FOUND, "Not found")
+
+    def _handle_analyze(self, parsed: Any) -> None:
+        if not self._check_post_guards():
             return
 
+        qs = parse_qs(parsed.query)
+        job_id = (qs.get("job_id") or [""])[0].strip() or None
+        if job_id is not None and not _is_safe_token(job_id):
+            job_id = None
+
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-            if length <= 0:
-                self._send_json({"error": "Empty request body."}, status=HTTPStatus.BAD_REQUEST)
+            _set_progress(job_id, "uploading", "Receiving uploaded files...")
+            body = self._read_bounded_body()
+            if body is None:
+                _set_progress(job_id, "error", "Upload rejected or empty.", error="Upload rejected or empty.")
                 return
-            body = self.rfile.read(length)
             ctype = self.headers.get("Content-Type", "")
             def_item, lef_items = _parse_multipart(ctype, body)
             if def_item is None or not lef_items:
-                self._send_json(
-                    {"error": "Please provide both a DEF file and at least one LEF file."},
-                    status=HTTPStatus.BAD_REQUEST,
-                )
+                msg = "Please provide both a DEF file and at least one LEF file."
+                _set_progress(job_id, "error", msg, error=msg)
+                self._send_json({"error": msg}, status=HTTPStatus.BAD_REQUEST)
                 return
 
             with tempfile.TemporaryDirectory() as tmpdir:
@@ -649,10 +833,67 @@ class FloorplanRequestHandler(BaseHTTPRequestHandler):
                     lp.write_bytes(lbytes)
                     lef_paths.append(lp)
 
-                d = parse_def(def_path)
+                _set_progress(job_id, "parsing_lef", f"Parsing {len(lef_paths)} LEF file(s)...")
                 m = parse_lef_files(lef_paths)
+                _set_progress(job_id, "parsing_def", f"Parsing DEF file '{os.path.basename(def_name)}'...")
+                d = parse_def(def_path)
+                _set_progress(job_id, "running_qa", "Running floorplan QA checks...")
                 rep = analyze_floorplan(d, m)
-                self._send_json(serialize_floorplan(d, m, rep))
+                _set_progress(job_id, "packing_binary", "Packing binary scene buffer...")
+                payload = serialize_floorplan(d, m, rep)
+                _set_progress(job_id, "done", "Analysis complete.", percent=100)
+                self._send_json(payload)
+        except Exception as exc:
+            _set_progress(job_id, "error", str(exc), error=str(exc))
+            self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+
+    def _handle_diff(self) -> None:
+        if not self._check_post_guards():
+            return
+
+        body = self._read_bounded_body()
+        if body is None:
+            return
+
+        try:
+            ctype = self.headers.get("Content-Type", "")
+            fields = _parse_multipart_fields(ctype, body)
+            before_items = fields.get("before_def") or []
+            after_items = fields.get("after_def") or []
+            lef_items = fields.get("lef_files") or []
+            if not before_items or not after_items or not lef_items:
+                self._send_json(
+                    {"error": "Please provide before_def, after_def, and at least one lef_files upload."},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
+                return
+
+            with tempfile.TemporaryDirectory() as tmpdir:
+                tmp = Path(tmpdir)
+                before_name, before_bytes = before_items[-1]
+                before_path = tmp / f"before_{os.path.basename(before_name)}"
+                before_path.write_bytes(before_bytes)
+
+                after_name, after_bytes = after_items[-1]
+                after_path = tmp / f"after_{os.path.basename(after_name)}"
+                after_path.write_bytes(after_bytes)
+
+                lef_paths: list[Path] = []
+                for idx, (lname, lbytes) in enumerate(lef_items):
+                    lp = tmp / f"{idx}_{os.path.basename(lname)}"
+                    lp.write_bytes(lbytes)
+                    lef_paths.append(lp)
+
+                macros = parse_lef_files(lef_paths)
+                before_def = parse_def(before_path)
+                after_def = parse_def(after_path)
+
+                from def_lef_viewer.diff import diff_floorplans
+
+                diff = diff_floorplans(before_def, after_def, macros)
+                self._send_json(diff.to_dict())
+        except ImportError as exc:
+            self._send_json({"error": f"Diff module unavailable: {exc}"}, status=HTTPStatus.NOT_IMPLEMENTED)
         except Exception as exc:
             self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
 

@@ -80,6 +80,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="Port for --web server (default: 8765).",
     )
     parser.add_argument(
+        "--diff",
+        dest="diff_path",
+        help="Headless mode: compare --def (before) against this after DEF file and output JSON diff.",
+    )
+    parser.add_argument(
+        "--guide",
+        dest="guide_path",
+        help="Headless mode: parse a routing .guide file and output congestion summary.",
+    )
+    parser.add_argument(
         "--no-labels",
         action="store_true",
         help="Hide text labels in headless export.",
@@ -97,7 +107,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         serve_web(host=args.host, port=args.port)
         return 0
 
-    headless = bool(args.export_path or args.summary_path or args.check)
+    headless = bool(
+        args.export_path
+        or args.summary_path
+        or args.check
+        or args.diff_path
+        or args.guide_path
+    )
     if not headless:
         from def_lef_viewer.ui.app import launch_gui
 
@@ -105,7 +121,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     if not args.def_path or not args.lef_paths:
-        parser.error("Headless options (--export, --summary, --check) require --def and --lef.")
+        parser.error(
+            "Headless options (--export, --summary, --check, --diff, --guide) require --def and --lef."
+        )
 
     def_file = Path(args.def_path)
     if not def_file.is_file():
@@ -116,9 +134,44 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"Error: LEF file(s) not found: {', '.join(missing_lefs)}", file=sys.stderr)
         return 2
 
+    if args.diff_path:
+        after_file = Path(args.diff_path)
+        if not after_file.is_file():
+            print(f"Error: Diff DEF file not found: {after_file}", file=sys.stderr)
+            return 2
+        from def_lef_viewer.diff import diff_floorplans
+
+        before_def = parse_def(def_file)
+        after_def = parse_def(after_file)
+        macros = parse_lef_files(args.lef_paths)
+        diff_result = diff_floorplans(before_def, after_def, macros)
+        diff_obj = diff_result.to_dict() if hasattr(diff_result, "to_dict") else diff_result
+        payload = json.dumps(diff_obj, indent=2)
+        if args.summary_path and args.summary_path != "-":
+            out_json = Path(args.summary_path)
+            out_json.parent.mkdir(parents=True, exist_ok=True)
+            out_json.write_text(payload + "\n", encoding="utf-8")
+        else:
+            print(payload)
+        return 0
+
     def_data = parse_def(def_file)
     macros = parse_lef_files(args.lef_paths)
     report = analyze_floorplan(def_data, macros)
+
+    if args.guide_path:
+        guide_file = Path(args.guide_path)
+        if not guide_file.is_file():
+            print(f"Error: Route guide file not found: {guide_file}", file=sys.stderr)
+            return 2
+        from def_lef_viewer.parsers.guide_parser import parse_route_guide
+
+        guide_result = parse_route_guide(guide_file)
+        guide_obj = guide_result.to_dict() if hasattr(guide_result, "to_dict") else guide_result
+        if isinstance(guide_obj, (dict, list)):
+            print(json.dumps(guide_obj, indent=2))
+        else:
+            print(guide_obj)
 
     if args.export_path:
         import matplotlib

@@ -108,7 +108,12 @@ const heroCanvas = document.getElementById("hero3dCanvas");
 if (heroCanvas) {
   (async () => {
     try {
-      const THREE = await import("https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js");
+      let THREE;
+      try {
+        THREE = await import("/vendor/three.module.js");
+      } catch {
+        THREE = await import("https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js");
+      }
       const wrap = heroCanvas.parentElement;
       const renderer = new THREE.WebGLRenderer({ canvas: heroCanvas, antialias: true, alpha: true });
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));

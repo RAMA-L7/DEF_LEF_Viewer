@@ -35,6 +35,7 @@
       <label class="snap-toggle"><input type="checkbox" id="snapCheck" checked /> Snap</label>
       <button type="button" id="fitDieBtn" class="btn">Fit Die</button>
       <button type="button" id="resetBtn" class="btn">Reset (R)</button>
+      <button type="button" id="diffBtn" class="btn">Diff DEFs</button>
       <button type="button" id="exportPngBtn" class="btn">Export PNG</button>
       <button type="button" id="quickstartBtn" class="btn">Quickstart Guide</button>
     </div>
@@ -57,7 +58,7 @@
       <div id="errorBanner" class="error-banner hidden"></div>
       <div id="loadingOverlay" class="loading-overlay hidden" role="status" aria-live="polite">
         <div class="loading-card">
-          <div class="loading-bar-track"><div class="loading-bar-fill"></div></div>
+          <div class="loading-bar-track"><div id="loadingProgressBar" class="loading-bar-fill"></div></div>
           <div id="loadingLabel" class="loading-label">Loading floorplan...</div>
         </div>
       </div>
@@ -140,6 +141,40 @@ Enable Ruler (with optional Snap) to measure channel distances.</pre>
       </div>
       <div class="modal-footer">
         <button type="button" id="quickstartDoneBtn" class="btn primary">Got it</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="diffModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="diffTitle">
+    <div class="modal-card diff-modal-card">
+      <div class="modal-header">
+        <h3 id="diffTitle">Floorplan Diff &mdash; Before vs After DEF</h3>
+        <button type="button" id="closeDiffBtn" class="modal-close" aria-label="Close diff modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="diffForm" class="diff-form">
+          <div class="diff-field">
+            <label for="diffBeforeInput">Before DEF</label>
+            <input type="file" id="diffBeforeInput" name="before_def" accept=".def,.txt,.gz" required />
+          </div>
+          <div class="diff-field">
+            <label for="diffAfterInput">After DEF</label>
+            <input type="file" id="diffAfterInput" name="after_def" accept=".def,.txt,.gz" required />
+          </div>
+          <div class="diff-field">
+            <label for="diffLefInput">LEF(s)</label>
+            <input type="file" id="diffLefInput" name="lef_files" accept=".lef,.txt,.gz" multiple required />
+          </div>
+          <div class="diff-actions">
+            <button type="submit" id="runDiffBtn" class="btn primary">Compare Floorplans</button>
+            <span id="diffStatus" class="diff-status"></span>
+          </div>
+        </form>
+        <div id="diffError" class="diff-error hidden"></div>
+        <div id="diffResults" class="diff-results hidden"></div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" id="diffDoneBtn" class="btn">Close</button>
       </div>
     </div>
   </div>
