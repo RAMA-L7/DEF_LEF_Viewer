@@ -41,6 +41,7 @@ from def_lef_viewer.render.plotter import _compute_unplaced_boxes, metal_color
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+_SAMPLE_CACHE: dict[str, dict[str, Any]] = {}
 
 _SCENE_CACHE_MAX = 8
 _SCENE_CACHE: OrderedDict[str, bytes] = OrderedDict()
@@ -437,6 +438,21 @@ def _discover_samples() -> dict[str, dict[str, Any]]:
             "def_path": l_def,
             "lef_paths": [lef_sample],
         }
+    ispd_dir = Path(
+        os.environ.get(
+            "DEF_LEF_ISPD19_DIR",
+            r"C:\Users\91846\.gemini\antigravity\brain\0ae1bbac-7b21-4eb7-8b13-28c7309c3346\scratch\ispd19_test10\ispd19_test10",
+        )
+    )
+    ispd_def = ispd_dir / "ispd19_test10.input.def"
+    ispd_lef = ispd_dir / "ispd19_test10.input.lef"
+    if ispd_def.is_file() and ispd_lef.is_file():
+        samples["ispd19_test10"] = {
+            "id": "ispd19_test10",
+            "label": "ISPD19 test10 — 899K Cells, 79 Macros, 9 Metals",
+            "def_path": ispd_def,
+            "lef_paths": [ispd_lef],
+        }
     return samples
 
 
@@ -534,11 +550,35 @@ class FloorplanRequestHandler(BaseHTTPRequestHandler):
             if name not in samples:
                 self._send_json({"error": f"Unknown sample '{name}'."}, status=HTTPStatus.NOT_FOUND)
                 return
-            info = samples[name]
-            d = parse_def(info["def_path"])
-            m = parse_lef_files(info["lef_paths"])
-            rep = analyze_floorplan(d, m)
-            self._send_json(serialize_floorplan(d, m, rep))
+            if name in _SAMPLE_CACHE:
+                cached = _SAMPLE_CACHE[name]
+                if get_scene_binary(cached.get("scene_id", "")) is not None:
+                    self._send_json(cached)
+                    return
+            try:
+                info = samples[name]
+                cache_json = info["def_path"].parent / f"{name}.cache.json"
+                cache_bin = info["def_path"].parent / f"{name}.cache.bin"
+                if name == "ispd19_test10" and cache_json.is_file() and cache_bin.is_file():
+                    payload = json.loads(cache_json.read_text(encoding="utf-8"))
+                    sid = payload.get("scene_id", "")
+                    if sid:
+                        _store_scene_binary(sid, cache_bin.read_bytes())
+                    _SAMPLE_CACHE[name] = payload
+                    self._send_json(payload)
+                    return
+                print(f"[web] Parsing sample '{name}'...", flush=True)
+                d = parse_def(info["def_path"])
+                m = parse_lef_files(info["lef_paths"])
+                rep = analyze_floorplan(d, m)
+                payload = serialize_floorplan(d, m, rep)
+                if name == "ispd19_test10":
+                    _SAMPLE_CACHE[name] = payload
+                print(f"[web] Sample '{name}' ready ({payload['component_count']} components).", flush=True)
+                self._send_json(payload)
+            except Exception as exc:
+                print(f"[web] Error loading sample '{name}': {exc}", flush=True)
+                self._send_json({"error": str(exc)}, status=HTTPStatus.INTERNAL_SERVER_ERROR)
             return
 
         self.send_error(HTTPStatus.NOT_FOUND, "Not found")

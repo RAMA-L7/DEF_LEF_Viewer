@@ -425,6 +425,11 @@ def parse_def(path: Union[str, Path]) -> DefData:
     line_iter = iter_clean_lines(path)
 
     for ln in line_iter:
+        if ln.startswith("PROPERTYDEFINITIONS"):
+            for inner in line_iter:
+                if inner.startswith("END PROPERTYDEFINITIONS"):
+                    break
+            continue
         vm = VERSION_RE.match(ln)
         if vm:
             d.version = vm.group(1).rstrip(";")
